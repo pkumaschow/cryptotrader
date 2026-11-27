@@ -15,6 +15,14 @@ Why preferred: it runs from a **clean git checkout**, so no stray local files le
 (a local `.venv` or a stale `cryptotrader.lock` are the two that have bitten us),
 it deploys to staging first, and it sets ownership correctly every time.
 
+`deploy.sh` builds each release into its own virtualenv, `venvs/<commit>-<utc-timestamp>`,
+while the bot keeps running on the old one. It stops the service and repoints the
+`venv` symlink only once that build succeeds, so a failed `pip install` leaves
+production untouched. After the restart it checks the service is still active
+10 s later. It then prunes every venv except the live one and its predecessor.
+**Rollback:** `ln -sfn venvs/$(cat venvs/.previous) venv && sudo systemctl restart cryptotrader`.
+The source tree is not rolled back, so this only helps when the dependencies are what broke.
+
 ## Ownership model (the thing that bites)
 
 The bot runs as the **`cryptotrader`** system user (systemd `User=cryptotrader`,
@@ -45,7 +53,9 @@ Deploys the local working tree over SSH + rsync. Hardened to be ownership-safe:
 - **pre-rsync:** `chown -R peterk:cryptotrader` so rsync can always overwrite.
 - **post-rsync:** dir → `775`, `.env`/DB → `cryptotrader`, and removes any stale
   `cryptotrader.lock`.
-- excludes `.git`, `venv`, `.venv`, `.env`, `cryptotrader.db*`, `cryptotrader.lock`.
+- excludes `.git`, `venv`, `venvs`, `.venv`, `.env`, `cryptotrader.db*`, `cryptotrader.lock`.
+- builds a new virtualenv under `venvs/` and repoints the `venv` symlink just
+  before the restart, the same layout `deploy.sh` uses (#39).
 
 ```bash
 bash deploy/deploy-local.sh              # pull main, then deploy

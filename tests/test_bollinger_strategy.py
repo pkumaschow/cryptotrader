@@ -299,3 +299,57 @@ def test_shipped_production_config_keeps_close_stop():
     cfg = tomllib.loads((Path(__file__).parent.parent / "config/settings.toml").read_text())
     for pair, table in cfg["currencies"].items():
         assert not table.get("bollinger", {}).get("stop_on_tick", False), pair
+
+
+# --- suppressed breakouts are logged (#17) ---------------------------------
+
+
+def test_a_suppressed_breakout_logs_why(caplog):
+    import logging
+    strategy = BollingerStrategy(make_cfg(std_dev=0.1, min_band_width_pct=999.0))
+    with caplog.at_level(logging.INFO, logger="cryptotrader.strategy.bollinger"):
+        assert drive_breakout(strategy) is None
+    lines = [r.getMessage() for r in caplog.records if "Breakout suppressed" in r.getMessage()]
+    assert len(lines) == 1 and "band width" in lines[0] and "BTC/USD" in lines[0]
+
+
+def test_a_taken_breakout_logs_no_suppression(caplog):
+    import logging
+    with caplog.at_level(logging.INFO, logger="cryptotrader.strategy.bollinger"):
+        assert drive_breakout(BollingerStrategy(make_cfg(std_dev=0.1))) == Signal.BUY
+    assert not any("Breakout suppressed" in r.getMessage() for r in caplog.records)
+
+
+# --- entry fee from the trade log (#42) ------------------------------------
+
+
+def exit_after_recorded_entry(db_path: str, close: float, entry_fee: float | None) -> Signal | None:
+    """Restore a position bought at 100 (qty 1) with `entry_fee` recorded, then exit at `close`."""
+    from cryptotrader.db import database
+    from cryptotrader.models import Side, Trade
+
+    database.insert_trade(db_path, Trade(
+        pair="BTC/USD", side=Side.BUY, price=100.0, quantity=1.0, mode="test",
+        strategy="bollinger", fee=entry_fee, timestamp=datetime(2023, 12, 31, tzinfo=UTC)))
+    strategy = BollingerStrategy(make_cfg(period=3, std_dev=2.0, fee_pct=0.80))
+    strategy.restore(db_path, "BTC/USD", mode="test")
+    assert strategy._in_position and strategy._entry_price == 100.0
+    for h in range(5):
+        strategy.evaluate(make_tick(110.0, h))
+    strategy.evaluate(make_tick(110.0, 5))
+    strategy.evaluate(make_tick(close, 5, minute=30))
+    return strategy.evaluate(make_tick(110.0, 6))
+
+
+def test_maker_entry_releases_an_exit_the_taker_assumption_held(tmp_db):
+    """Close 101.30: 1.30 clears 0.40 maker entry + 0.81 taker exit, not 0.80 + 0.81."""
+    assert exit_after_recorded_entry(tmp_db, 101.30, entry_fee=0.40) == Signal.SELL
+
+
+def test_unrecorded_entry_fee_falls_back_to_the_taker_rate(tmp_db):
+    assert exit_after_recorded_entry(tmp_db, 101.30, entry_fee=None) is None
+
+
+def test_maker_entry_still_holds_an_exit_below_its_real_hurdle(tmp_db):
+    """Close 101.15: 1.15 is under 0.40 + 0.81, so selling would still lose money."""
+    assert exit_after_recorded_entry(tmp_db, 101.15, entry_fee=0.40) is None

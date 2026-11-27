@@ -1,7 +1,8 @@
 """
 Lightweight HTTP health-check server.
 
-GET /health — JSON with deployment timestamp, uptime, DB status, Kraken API status.
+GET /health — JSON with deploy time and commit, uptime, DB and Kraken status, and
+trading liveness (fresh candles per pair, open positions, last trade).
 Returns 200 if all checks pass, 503 if any check fails.
 """
 from __future__ import annotations
@@ -9,33 +10,52 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import sqlite3
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 import aiohttp
 from aiohttp import web
+
+from cryptotrader.models import Side
 
 logger = logging.getLogger(__name__)
 
 _start_time = time.monotonic()
 
 CACHE_TTL = 10.0
+
+#: A completed hourly candle is written within minutes of each hour, so its open
+#: time is normally 1-2 h old. Past this, the strategies have stopped evaluating.
+STALE_CANDLE_HOURS = 3.0
+#: After a restart the newest stored candle predates the outage; give the first
+#: live candle time to close before calling that stale.
+STARTUP_GRACE_SECONDS = 75 * 60
+
 _cached_result: dict | None = None
 _cached_at: float = 0.0
 
 
-def _deployed_at() -> str:
+# Written by deploy/deploy.sh at deploy time. A source file mtime cannot stand
+# in for it: rsync preserves mtimes and skips unchanged files (#40).
+_BUILD_INFO = Path(__file__).resolve().parent.parent / "BUILD_INFO"
+
+
+def _build_info(path: Path = _BUILD_INFO) -> dict[str, str]:
+    """Deploy time and commit from BUILD_INFO, or "unknown" for each when absent."""
+    info = {"deployed_at": "unknown", "commit": "unknown"}
     try:
-        import cryptotrader
-        ts = os.path.getmtime(cryptotrader.__file__)
-        return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    except Exception:
-        return "unknown"
+        for line in path.read_text().splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() in info and value.strip():
+                info[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return info
 
 
-_DEPLOYED_AT: str = _deployed_at()
+_BUILD: dict[str, str] = _build_info()
 
 
 def _check_database(db_path: str) -> dict:
@@ -44,8 +64,55 @@ def _check_database(db_path: str) -> dict:
         conn.execute("SELECT 1")
         conn.close()
         return {"status": "ok"}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — any failure is a failed check, reported
         return {"status": "error", "detail": str(exc)}
+
+
+def _check_trading(db_path: str, pairs: list[str], mode: str, uptime_s: float,
+                   now: datetime | None = None) -> dict:
+    """Trading liveness from the database: are the strategies still evaluating? (#16).
+
+    Connectivity alone reported `ok` through a silent hang with no trader. Fresh
+    candles prove the tick-to-strategy loop is running, since strategies write
+    them on each close. Open positions and the last trade are reported, not
+    judged: a long idle spell in a quiet market is normal.
+    """
+    from cryptotrader.db import database
+    from cryptotrader.statistics import open_position_quantity
+
+    now = now or datetime.now(UTC)
+    try:
+        stale: list[str] = []
+        per_pair: dict[str, dict] = {}
+        for pair in pairs:
+            newest = database.latest_candle_time(db_path, pair, 60, read_only=True)
+            trades = database.query_trades(db_path, pair=pair, mode=mode, read_only=True)
+            held = open_position_quantity(pair, mode, db_path=db_path)
+            entry = next((t for t in reversed(trades) if t.side == Side.BUY), None)
+            info: dict = {
+                "newest_candle_age_h": None,
+                "open_quantity": held,
+                "position_age_h": None,
+                "last_trade_age_h": None,
+            }
+            if newest is not None:
+                age_h = (now - newest).total_seconds() / 3600
+                info["newest_candle_age_h"] = round(age_h, 2)
+                if age_h > STALE_CANDLE_HOURS:
+                    stale.append(pair)
+            if held > 0 and entry is not None:
+                info["position_age_h"] = round((now - entry.timestamp).total_seconds() / 3600, 1)
+            if trades:
+                info["last_trade_age_h"] = round(
+                    (now - trades[-1].timestamp).total_seconds() / 3600, 1)
+            per_pair[pair] = info
+    except Exception as exc:  # noqa: BLE001 — any failure is a failed check, reported
+        return {"status": "error", "detail": str(exc)}
+    if stale and uptime_s >= STARTUP_GRACE_SECONDS:
+        return {"status": "error",
+                "detail": f"no candle for >{STALE_CANDLE_HOURS:g}h: {', '.join(stale)}",
+                "pairs": per_pair}
+    return {"status": "ok", "pairs": per_pair}
 
 
 async def _check_kraken() -> dict:
@@ -59,7 +126,7 @@ async def _check_kraken() -> dict:
                 data = await resp.json()
                 kraken_status = data.get("result", {}).get("status", "unknown")
                 return {"status": "ok", "kraken_status": kraken_status}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — any failure is a failed check, reported
         return {"status": "error", "detail": str(exc)}
 
 
@@ -69,20 +136,22 @@ async def _handle_health(request: web.Request) -> web.Response:
     settings = get_settings()
 
     if _cached_result is None or time.monotonic() - _cached_at >= CACHE_TTL:
-        db_result, kraken_result = await asyncio.gather(
+        uptime_s = time.monotonic() - _start_time
+        db_result, kraken_result, trading_result = await asyncio.gather(
             asyncio.to_thread(_check_database, settings.database.path),
             _check_kraken(),
+            asyncio.to_thread(_check_trading, settings.database.path,
+                              list(settings.currencies), settings.mode.active, uptime_s),
         )
-        _cached_result = {"database": db_result, "kraken_api": kraken_result}
+        _cached_result = {"database": db_result, "kraken_api": kraken_result,
+                          "trading": trading_result}
         _cached_at = time.monotonic()
 
-    all_ok = (
-        _cached_result["database"]["status"] == "ok"
-        and _cached_result["kraken_api"]["status"] == "ok"
-    )
+    all_ok = all(check["status"] == "ok" for check in _cached_result.values())
     body = {
         "status": "ok" if all_ok else "degraded",
-        "deployed_at": _DEPLOYED_AT,
+        "deployed_at": _BUILD["deployed_at"],
+        "commit": _BUILD["commit"],
         "uptime_seconds": int(time.monotonic() - _start_time),
         "mode": settings.mode.active,
         "checks": _cached_result,
@@ -103,7 +172,8 @@ async def run(port: int = 8080) -> None:
     """
     app = web.Application()
     app.router.add_get("/health", _handle_health)
-    runner = web.AppRunner(app)
+    # No access log: the 30s poll wrote ~2,880 journald lines a day (#21).
+    runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", port)  # noqa: S104
     await site.start()

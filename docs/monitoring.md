@@ -12,15 +12,25 @@ audio + desktop notifications. This document describes both.
 curl http://your-pi-host:8080/health
 ```
 
+Illustrative values, not taken from a live bot:
+
 ```json
 {
   "status": "ok",
-  "deployed_at": "2026-05-26T05:32:10Z",
-  "uptime_seconds": 112904,
+  "deployed_at": "2026-01-01T00:00:00Z",
+  "commit": "abc1234",
+  "uptime_seconds": 86400,
   "mode": "production",
   "checks": {
     "database": { "status": "ok" },
-    "kraken_api": { "status": "ok", "kraken_status": "online" }
+    "kraken_api": { "status": "ok", "kraken_status": "online" },
+    "trading": {
+      "status": "ok",
+      "pairs": {
+        "BTC/USD": { "newest_candle_age_h": 1.5, "open_quantity": 0.0,
+                     "position_age_h": null, "last_trade_age_h": 72.0 }
+      }
+    }
   }
 }
 ```
@@ -29,9 +39,16 @@ curl http://your-pi-host:8080/health
 - `database` — opens the SQLite file read-only and runs `SELECT 1`.
 - `kraken_api` — GETs `https://api.kraken.com/0/public/SystemStatus` and reports Kraken's
   self-declared status.
+- `trading` — liveness from the DB (#16). The strategies write a candle on every hourly
+  close, so a newest candle older than 3 h (`STALE_CANDLE_HOURS`) means the tick-to-strategy
+  loop has stopped. That is the silent-hang case connectivity checks miss. The first 75 min
+  after a restart are exempt while the first live candle closes. Open positions, their age and
+  the last trade are reported but never fail the check: a long idle spell in a quiet market is
+  normal. Pairs with no stored candles are not judged.
 - Results are cached for 10s (`CACHE_TTL`) so frequent polling can't hammer Kraken or the DB.
 
-> **Note / future work:** `/health` does **not** yet reflect WebSocket feed staleness — the
+> **Note / future work:** `/health` does **not** directly reflect WebSocket feed staleness
+> (the `trading` check catches a feed that stays dead for hours, not a brief drop) — the
 > bot's actual price path (`wss://ws.kraken.com/v2`). The bot tracks this internally
 > (`KrakenWebSocket.feed_healthy`), but it is not surfaced in `/health`. Wiring
 > `feed_healthy` into the endpoint would let the monitor catch WS drops (the original

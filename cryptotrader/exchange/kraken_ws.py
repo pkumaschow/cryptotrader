@@ -144,7 +144,7 @@ class KrakenWebSocket:
                 if ws is not None:
                     try:
                         await asyncio.wait_for(ws.close(), timeout=3)
-                    except Exception:  # noqa: S110
+                    except Exception:  # noqa: S110, BLE001 — best-effort close of a dead socket
                         pass
 
             if not self._running:

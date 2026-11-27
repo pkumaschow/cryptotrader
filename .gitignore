@@ -24,3 +24,6 @@ venv/
 
 # Generated documentation site (scripts/build_docs.py)
 public/
+
+# Written by deploy/deploy.sh at deploy time
+BUILD_INFO

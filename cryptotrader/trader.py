@@ -54,7 +54,8 @@ class Trader:
                               get_secrets().kraken_api_secret.get_secret_value())
         self._maker_book = (
             MakerBook(settings.database.path, tui_queue=tui_trade_queue,
-                      rest_client=rest)
+                      rest_client=rest,
+                      maker_fee_pct=settings.execution.maker_fee_pct)
             if settings.execution.maker_entries else None
         )
         self._executor = TradeExecutor(tui_queue=tui_trade_queue,

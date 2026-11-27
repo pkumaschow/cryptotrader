@@ -8,7 +8,7 @@ from textual.app import ComposeResult
 from textual.widget import Widget
 from textual.widgets import Label, Static
 
-from cryptotrader.health import _check_database, _check_kraken, _deployed_at, _start_time
+from cryptotrader.health import _BUILD, _check_database, _check_kraken, _start_time
 
 _HEALTH_URL = "http://localhost:8080/health"
 
@@ -21,8 +21,8 @@ async def _fetch_service_uptime() -> int | None:
                 if resp.status in (200, 503):
                     data = await resp.json(content_type=None)
                     return data.get("uptime_seconds")
-    except Exception:  # noqa: S110
-        pass
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        pass  # service unreachable or not JSON: uptime unknown
     return None
 
 
@@ -80,7 +80,7 @@ class HealthPanel(Widget):
         service_uptime = await _fetch_service_uptime()
         elapsed = int(time.monotonic() - _start_time)
         uptime = _fmt_uptime(service_uptime if service_uptime is not None else elapsed)
-        deployed = _deployed_at()
+        deployed = f"{_BUILD['deployed_at']} ({_BUILD['commit']})"
 
         lines = [
             f"[cyan]{'Status':>8}[/cyan]  {status_markup}",

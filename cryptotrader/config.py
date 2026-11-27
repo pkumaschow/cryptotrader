@@ -43,15 +43,18 @@ class BollingerParams(BaseModel):
     Two of these decide whether the strategy can lose money indefinitely.
     `stop_loss_pct` at 0 disables the only exit that can realize a loss — the
     small-profit gate blocks the others — so a losing position is held until it
-    recovers or you intervene. `fee_pct` is the exchange fee per leg as a
-    percentage of notional; the gate blocks a mid-band exit that would not clear
-    both legs, and since the fee scales with the position, position size does
+    recovers or you intervene. `fee_pct` is the taker fee as a percentage of
+    notional: what the market-order exit pays, and what the entry is charged when
+    the trade log has no recorded fee for it. A recorded fee (a maker fill pays
+    0.40%) is used instead (#42). The gate blocks a mid-band exit that would not
+    clear both legs, and since fees scale with the position, position size does
     not move that hurdle.
     """
     period: int = 20
     std_dev: float = 2.0
     min_band_width_pct: float = Field(default=0.0, ge=0.0)
-    # Percent of notional per leg — Kraken taker is 0.80. 0.0 disables the gate.
+    # Taker fee, percent of notional — Kraken is 0.80. The exit always pays it; the entry
+    # pays its recorded fee when there is one. 0.0 disables the gate.
     fee_pct: float = Field(default=0.0, ge=0.0, le=5.0)
     # Stop-loss: exit a losing position when close falls this % below entry, regardless of the
     # small-profit gate. 0.0 = disabled. Prevents indefinite bag-holding in a downtrend.
@@ -172,6 +175,10 @@ class ExecutionConfig(BaseModel):
     #: stale a fill can be, which is the thing that actually matters — elapsed
     #: time is only a proxy for it.
     maker_max_drift_pct: float = Field(default=0.5, gt=0)
+    #: Fee rates, % of notional per leg, used to record each leg's fee when the
+    #: exchange does not report it. Net P&L and the daily loss limit depend on them.
+    taker_fee_pct: float = Field(default=0.80, ge=0)
+    maker_fee_pct: float = Field(default=0.40, ge=0)
 
 
 class Settings(BaseModel):

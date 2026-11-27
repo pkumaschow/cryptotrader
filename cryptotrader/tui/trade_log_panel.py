@@ -6,6 +6,7 @@ monitor mode against an already-running service — a queue-only entry would nev
 be seen in the mode most used to watch the bot.
 """
 
+import logging
 from datetime import UTC, datetime
 
 from textual.app import ComposeResult
@@ -15,6 +16,8 @@ from textual.widgets import Label, RichLog
 from cryptotrader.config import get_settings
 from cryptotrader.db import database
 from cryptotrader.models import Deposit, LogItem, RejectedOrder, RejectReason, Trade
+
+logger = logging.getLogger(__name__)
 
 _HISTORY_LIMIT = 100
 
@@ -122,7 +125,8 @@ class TradeLogPanel(Widget):
             deposits = database.query_deposits(settings.database.path, read_only=True)
             rejected = database.query_rejected_orders(
                 settings.database.path, mode=mode, read_only=True)
-        except Exception:
+        except Exception:  # noqa: BLE001 — an empty log beats a crashed TUI
+            logger.warning("Could not load trade history", exc_info=True)
             return
         merged: list[LogItem] = sorted(
             list(trades) + list(deposits) + list(rejected),

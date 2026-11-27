@@ -5,7 +5,10 @@ the running total at zero on each sell so a historical over-sell cannot carry a
 negative balance forward and swallow the next buy. Anything else computing
 holdings should match it.
 
-P&L is FIFO-matched on the closing leg and **gross of fees**.
+P&L is FIFO-matched on the closing leg and **net of fees** on both legs, so
+the daily loss limit sees what a round trip actually cost (#41). Rows recorded
+before fees were tracked carry no fee and are charged at the historic taker
+rate: every trade before maker entries was a market order.
 """
 
 from __future__ import annotations
@@ -17,6 +20,29 @@ from cryptotrader.config import get_settings
 from cryptotrader.db import database
 from cryptotrader.models import Side, StatsResult, Trade
 
+#: Rate charged to legs recorded before `fee` was stored. All of them were
+#: market orders at the account's taker tier.
+HISTORIC_TAKER_FEE_PCT = 0.80
+
+
+def leg_fee(trade: Trade) -> float:
+    """USD fee paid on one leg: the recorded fee, else the historic taker rate."""
+    if trade.fee is not None:
+        return trade.fee
+    return trade.price * trade.quantity * HISTORIC_TAKER_FEE_PCT / 100
+
+
+def net_round_trip_pnl(buy: Trade, sell_price: float, sell_quantity: float,
+                       sell_fee: float) -> float:
+    """P&L of closing `sell_quantity` against `buy`, after both legs' fees.
+
+    The entry fee is charged in proportion to the quantity closed, so a partial
+    close does not bear the whole entry fee.
+    """
+    share = min(1.0, sell_quantity / buy.quantity) if buy.quantity > 0 else 1.0
+    gross = (sell_price - buy.price) * sell_quantity
+    return gross - leg_fee(buy) * share - sell_fee
+
 
 def compute(pair: str | None = None, mode: str = "test",
             strategy: str | None = None,
@@ -26,8 +52,7 @@ def compute(pair: str | None = None, mode: str = "test",
     """Aggregate realized performance over the trade log.
 
     Round trips are FIFO-matched: each sell closes the oldest open buy. P&L is
-    **gross of fees**, so subtract roughly 1.6% of notional per round trip at
-    Kraken's low-volume taker rate.
+    **net of fees** on both legs (see `leg_fee`).
 
     Args:
     mode: Which trade set to measure — 'production' or 'test'.
@@ -58,7 +83,7 @@ def compute(pair: str | None = None, mode: str = "test",
             sells += 1
             if open_buys.get(p):
                 buy = open_buys[p].pop(0)
-                pnl = (trade.price - buy.price) * trade.quantity
+                pnl = net_round_trip_pnl(buy, trade.price, trade.quantity, leg_fee(trade))
                 (gains if pnl >= 0 else losses).append(pnl)
     completed = len(gains) + len(losses)
     win_rate = (len(gains) / completed * 100) if completed > 0 else 0.0
@@ -79,13 +104,14 @@ def realized_pnl_for_sell(
     sell_quantity: float,
     strategy: str | None = None,
     db_path: str | None = None,
+    sell_fee: float | None = None,
 ) -> float | None:
     """Realized P&L for a sell about to be recorded.
 
     FIFO-matched against the oldest still-open buy for this pair/mode(/strategy),
-    using the same convention as compute(): gross of fees,
-    pnl = (sell_price - entry_price) * sell_quantity. Returns None when there is
-    no open buy to close (so the caller stores NULL rather than a bogus 0.0).
+    using the same convention as compute(): net of both legs' fees. `sell_fee`
+    defaults to the historic taker rate on the sell notional. Returns None when
+    there is no open buy to close (so the caller stores NULL rather than a bogus 0.0).
     """
     path = db_path if db_path is not None else get_settings().database.path
     prior = database.query_trades(path, pair=pair, mode=mode, strategy=strategy)
@@ -97,7 +123,9 @@ def realized_pnl_for_sell(
             open_buys.pop(0)
     if not open_buys:
         return None
-    return (sell_price - open_buys[0].price) * sell_quantity
+    if sell_fee is None:
+        sell_fee = sell_price * sell_quantity * HISTORIC_TAKER_FEE_PCT / 100
+    return net_round_trip_pnl(open_buys[0], sell_price, sell_quantity, sell_fee)
 
 
 def open_position_quantity(

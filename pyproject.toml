@@ -55,6 +55,7 @@ select = [
     "I",   # isort (import ordering)
     "UP",  # pyupgrade (modernise syntax for py3.11)
     "B",   # flake8-bugbear (common bug patterns)
+    "BLE", # blind except: each kept `except Exception` carries a noqa with its reason (#46)
     "S",   # flake8-bandit (security)
     "RUF", # ruff-specific rules
     # pydocstyle. The package is at 100% for these four as of 1.2.0, so they
@@ -72,7 +73,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S", "D100", "D101", "D102", "D103"]  # test names carry the intent
+"tests/**" = ["S", "BLE", "D100", "D101", "D102", "D103"]  # test names carry the intent
 "scripts/**" = ["D100", "D103"]   # CLI entry points carry --help text instead
 # Textual: mutable class-level BINDINGS/CSS, and lifecycle hooks (compose,
 # on_mount) that document nothing useful. tui/ is excluded from the generated

@@ -43,7 +43,8 @@ def test_winning_trade(test_config_path, tmp_path):
 
     assert result.total_trades == 1
     assert result.win_rate == 100.0
-    assert result.total_pnl == pytest.approx(10.0)  # (60000-50000)*0.001
+    # 10.00 gross - 0.40 entry fee - 0.48 exit fee (rows without a fee: 0.80% taker)
+    assert result.total_pnl == pytest.approx(9.12)
 
 
 def test_losing_trade(test_config_path, tmp_path):
@@ -60,7 +61,7 @@ def test_losing_trade(test_config_path, tmp_path):
 
     assert result.total_trades == 1
     assert result.win_rate == 0.0
-    assert result.total_pnl == pytest.approx(-10.0)
+    assert result.total_pnl == pytest.approx(-10.88)  # -10.00 - 0.48 - 0.40
 
 
 def test_mixed_trades_win_rate(test_config_path, tmp_path):
@@ -110,14 +111,14 @@ def test_realized_pnl_for_sell_gain(tmp_db):
     insert(tmp_db, "BTC/USD", Side.BUY, 50000)
     pnl = statistics.realized_pnl_for_sell(
         pair="BTC/USD", mode="test", sell_price=60000, sell_quantity=0.001, db_path=tmp_db)
-    assert pnl == pytest.approx(10.0)  # (60000-50000)*0.001
+    assert pnl == pytest.approx(9.12)  # 10.00 - 0.40 - 0.48
 
 
 def test_realized_pnl_for_sell_loss(tmp_db):
     insert(tmp_db, "BTC/USD", Side.BUY, 60000)
     pnl = statistics.realized_pnl_for_sell(
         pair="BTC/USD", mode="test", sell_price=50000, sell_quantity=0.001, db_path=tmp_db)
-    assert pnl == pytest.approx(-10.0)
+    assert pnl == pytest.approx(-10.88)
 
 
 def test_realized_pnl_for_sell_is_fifo(tmp_db):
@@ -131,13 +132,56 @@ def test_realized_pnl_for_sell_is_fifo(tmp_db):
         mode="test", timestamp=t0 + timedelta(hours=1)))
     pnl = statistics.realized_pnl_for_sell(
         pair="BTC/USD", mode="test", sell_price=60000, sell_quantity=0.001, db_path=tmp_db)
-    assert pnl == pytest.approx(10.0)  # matched against 50000, not 55000
+    assert pnl == pytest.approx(9.12)  # matched against 50000, not 55000
 
 
 def test_realized_pnl_for_sell_none_when_no_open_buy(tmp_db):
     pnl = statistics.realized_pnl_for_sell(
         pair="BTC/USD", mode="test", sell_price=60000, sell_quantity=0.001, db_path=tmp_db)
     assert pnl is None
+
+
+def test_recorded_fees_override_the_taker_fallback(tmp_db):
+    """A maker entry fee and an explicit exit fee are used as recorded (#41)."""
+    database.insert_trade(tmp_db, Trade(
+        pair="BTC/USD", side=Side.BUY, price=50000, quantity=0.001,
+        mode="test", fee=0.20))  # maker 0.40% of $50
+    pnl = statistics.realized_pnl_for_sell(
+        pair="BTC/USD", mode="test", sell_price=60000, sell_quantity=0.001,
+        db_path=tmp_db, sell_fee=0.48)
+    assert pnl == pytest.approx(9.32)  # 10.00 - 0.20 - 0.48
+
+
+def test_partial_close_bears_only_its_share_of_the_entry_fee(tmp_db):
+    database.insert_trade(tmp_db, Trade(
+        pair="BTC/USD", side=Side.BUY, price=50000, quantity=0.002,
+        mode="test", fee=0.40))
+    pnl = statistics.realized_pnl_for_sell(
+        pair="BTC/USD", mode="test", sell_price=50000, sell_quantity=0.001,
+        db_path=tmp_db, sell_fee=0.0)
+    assert pnl == pytest.approx(-0.20)  # flat price; half the entry fee
+
+
+def test_breakeven_price_is_a_loss_after_fees(test_config_path, tmp_path):
+    """The circuit breaker must see that a flat round trip costs money."""
+    db_path = str(tmp_path / "stats_flat.db")
+    database.init_db(db_path)
+    insert(db_path, "BTC/USD", Side.BUY, 50000)
+    insert(db_path, "BTC/USD", Side.SELL, 50000)
+    result = statistics.compute(mode="test", db_path=db_path)
+    assert result.total_pnl == pytest.approx(-0.80)
+    assert result.win_rate == 0.0
+
+
+def test_fee_round_trips_through_the_database(tmp_db):
+    database.insert_trade(tmp_db, Trade(
+        pair="BTC/USD", side=Side.BUY, price=50000, quantity=0.001, mode="test", fee=0.2))
+    database.insert_trade(tmp_db, Trade(
+        pair="BTC/USD", side=Side.BUY, price=50000, quantity=0.001, mode="test",
+        timestamp=datetime(2020, 1, 1, tzinfo=UTC)))
+    fees = sorted((t.fee is None, t.fee) for t in database.query_trades(tmp_db, mode="test"))
+    assert fees[0] == (False, 0.2)
+    assert fees[1][0] is True  # legacy row: NULL, not 0
 
 
 # --- open_position_quantity ---------------------------------------------------

@@ -61,7 +61,7 @@ class BalancePanel(Widget):
 
         try:
             balance = await asyncio.shield(asyncio.ensure_future(_fetch()))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — shown in the panel instead of crashing it
             self.query_one("#balance-body", Static).update(f"[red]Error: {exc}[/red]")
             return
 

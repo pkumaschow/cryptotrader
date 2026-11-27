@@ -5,6 +5,14 @@ set -euo pipefail
 
 DEPLOY_PATH="${DEPLOY_PATH:-/opt/cryptotrader}"
 SERVICE_NAME="${SERVICE_NAME:-cryptotrader}"
+# Each deploy builds a fresh virtualenv under venvs/ while the bot keeps running
+# on the old one; `venv` is a symlink swapped only after the service stops (#39).
+# The timestamp keeps a re-deploy of the same commit from rebuilding the live venv.
+VENV_ID="${CI_COMMIT_SHORT_SHA:-local}-$(date -u +%Y%m%d%H%M%S)"
+
+echo "==> Writing BUILD_INFO"
+# Read by /health. Generated here because rsync preserves source mtimes (#40).
+printf "deployed_at=%s\ncommit=%s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${CI_COMMIT_SHORT_SHA:-unknown}" > BUILD_INFO
 
 echo "==> Syncing source to ${PI_USER}@${PI_HOST}:${DEPLOY_PATH}"
 # The CI checkout is world-writable and -a copies modes verbatim, which left the
@@ -16,6 +24,7 @@ rsync -avz --delete \
   --chmod=Do-w,Fo-w \
   --exclude='.git' \
   --exclude='venv' \
+  --exclude='venvs' \
   --exclude='__pycache__' \
   --exclude='*.pyc' \
   --exclude='.env' \
@@ -43,12 +52,13 @@ ssh "${PI_USER}@${PI_HOST}" "
   done
 "
 
-echo "==> Installing dependencies on Pi"
+echo "==> Building virtualenv venvs/${VENV_ID} (the running bot is untouched)"
 ssh "${PI_USER}@${PI_HOST}" "
   cd ${DEPLOY_PATH} && \
-  python3 -m venv --clear venv && \
-  venv/bin/pip install --quiet --upgrade pip && \
-  venv/bin/pip install --quiet -e .
+  mkdir -p venvs && \
+  python3 -m venv venvs/${VENV_ID} && \
+  venvs/${VENV_ID}/bin/pip install --quiet --upgrade pip && \
+  venvs/${VENV_ID}/bin/pip install --quiet -e .
 "
 
 echo "==> Refusing to continue if anything in the deploy is world-writable"
@@ -71,6 +81,18 @@ ssh "${PI_USER}@${PI_HOST}" "
   sudo systemctl stop ${SERVICE_NAME} 2>/dev/null || true
 "
 
+echo "==> Switching venv to venvs/${VENV_ID}"
+ssh "${PI_USER}@${PI_HOST}" "
+  set -e
+  cd ${DEPLOY_PATH}
+  # First deploy after #39: venv is still a real directory. Keep it as the rollback copy.
+  if [ -d venv ] && [ ! -L venv ]; then mv venv venvs/legacy-${VENV_ID}; fi
+  # Record the outgoing venv so pruning keeps it as the rollback copy.
+  if [ -L venv ]; then basename \"\$(readlink venv)\" > venvs/.previous; fi
+  if [ -d venvs/legacy-${VENV_ID} ]; then echo legacy-${VENV_ID} > venvs/.previous; fi
+  ln -sfn venvs/${VENV_ID} venv
+"
+
 echo "==> Setting deploy directory ownership"
 ssh "${PI_USER}@${PI_HOST}" "
   sudo chown ${PI_USER}:cryptotrader ${DEPLOY_PATH} && \
@@ -90,6 +112,26 @@ ssh "${PI_USER}@${PI_HOST}" "
   sudo systemctl daemon-reload && \
   sudo systemctl enable ${SERVICE_NAME} && \
   sudo systemctl restart ${SERVICE_NAME}
+"
+
+echo "==> Confirming the service stays up"
+ssh "${PI_USER}@${PI_HOST}" "
+  sleep 10
+  if ! sudo systemctl is-active --quiet ${SERVICE_NAME}; then
+    sudo systemctl status ${SERVICE_NAME} --no-pager || true
+    echo 'Service is not active. Previous venvs are kept in ${DEPLOY_PATH}/venvs for rollback.'
+    exit 1
+  fi
+"
+
+echo "==> Pruning old virtualenvs (keeping the live one and its predecessor)"
+ssh "${PI_USER}@${PI_HOST}" "
+  cd ${DEPLOY_PATH}/venvs
+  prev=\$(cat .previous 2>/dev/null || true)
+  for d in */; do
+    d=\${d%/}
+    [ \"\$d\" = \"${VENV_ID}\" ] || [ \"\$d\" = \"\$prev\" ] || rm -rf -- \"\$d\"
+  done
 "
 
 echo "==> Deployment complete"

@@ -2,8 +2,8 @@
 
 Trades recorded before pnl-on-sell existed have a NULL `pnl`. This replays the
 trade history FIFO per pair and writes realized P&L onto each sell, using the
-same convention as statistics.compute() (gross of fees,
-pnl = (sell - entry) * sell_qty).
+same convention as statistics.compute(): net of both legs' fees
+(statistics.net_round_trip_pnl).
 
 Dry-run by default (prints the computed values, writes nothing). Pass --apply to
 persist. Only rows with pnl IS NULL are touched, so it's safe to re-run and it
@@ -21,6 +21,7 @@ import sqlite3
 from cryptotrader.config import get_settings
 from cryptotrader.db import database
 from cryptotrader.models import Side, Trade
+from cryptotrader.statistics import leg_fee, net_round_trip_pnl
 
 
 def compute_backfill(db_path: str, mode: str) -> list[tuple[int, float, str, float, float, float]]:
@@ -33,7 +34,7 @@ def compute_backfill(db_path: str, mode: str) -> list[tuple[int, float, str, flo
             open_buys.setdefault(t.pair, []).append(t)
         elif open_buys.get(t.pair):
             buy = open_buys[t.pair].pop(0)
-            pnl = (t.price - buy.price) * t.quantity
+            pnl = net_round_trip_pnl(buy, t.price, t.quantity, leg_fee(t))
             if t.id is not None:
                 rows.append((t.id, pnl, t.pair, buy.price, t.price, t.quantity))
     return rows

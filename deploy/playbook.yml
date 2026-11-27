@@ -42,6 +42,8 @@
         rsync_opts:
           - "--exclude=.git"
           - "--exclude=.venv"
+          - "--exclude=venv"
+          - "--exclude=venvs"
           - "--exclude=__pycache__"
           - "--exclude=*.pyc"
           - "--exclude=.env"

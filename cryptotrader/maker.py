@@ -60,7 +60,8 @@ class MakerBook:
     """Holds resting entries and resolves each one exactly once."""
 
     def __init__(self, db_path: str, tui_queue: asyncio.Queue | None = None,
-                 rest_client: object | None = None) -> None:
+                 rest_client: object | None = None,
+                 maker_fee_pct: float = 0.40) -> None:
         """Args:
         db_path: Database for recording fills and no-fills.
         tui_queue: Optional queue for live display.
@@ -68,8 +69,11 @@ class MakerBook:
             asking the exchange (`reconcile`) rather than inferred from ticks.
             Required in production: a tick touching the limit does not mean
             *this* order filled, because queue position decides that.
+        maker_fee_pct: Fee recorded on a fill the exchange did not price
+            (paper fills, or a QueryOrders record without `fee`).
         """
         self._db_path = db_path
+        self._maker_fee_pct = maker_fee_pct
         self._tui_queue = tui_queue
         self._rest = rest_client
         # Keyed by (pair, strategy), not pair: test mode runs all four strategies
@@ -120,12 +124,14 @@ class MakerBook:
             pass
 
     def _fill(self, entry: RestingEntry, price: float, now: datetime,
-              quantity: float | None = None) -> Trade:
+              quantity: float | None = None, fee: float | None = None) -> Trade:
+        qty = quantity if quantity is not None else entry.quantity
+        if fee is None:
+            fee = price * qty * self._maker_fee_pct / 100
         trade = Trade(pair=entry.pair, side=Side.BUY, price=price,
-                      quantity=quantity if quantity is not None else entry.quantity,
-                      mode=entry.mode,
+                      quantity=qty, mode=entry.mode,
                       strategy=entry.strategy, timestamp=now,
-                      band_width=entry.band_width, txid=entry.txid)
+                      band_width=entry.band_width, txid=entry.txid, fee=fee)
         try:
             trade.id = database.insert_trade(self._db_path, trade)
         except Exception:
@@ -218,7 +224,7 @@ class MakerBook:
                 continue
             try:
                 record = await self._rest.order_status(entry.txid)
-            except Exception:
+            except Exception:  # noqa: BLE001 — logged; entry kept resting and retried
                 # A failed query is not a no-fill. Leave the entry resting and
                 # retry; assuming either outcome from a network error would
                 # invent a position or discard a real one.
@@ -229,16 +235,20 @@ class MakerBook:
             status = str(record.get("status", "")).lower()
             vol_exec = float(record.get("vol_exec", 0) or 0)
             avg_price = float(record.get("price", 0) or 0) or entry.limit_price
+            # Kraken reports the fee actually charged, in quote currency (USD).
+            exch_fee = float(record["fee"]) if record.get("fee") not in (None, "") else None
 
             if status == "closed":
                 del self._resting[key]
-                filled.append(self._fill(entry, avg_price, now, quantity=vol_exec or None))
+                filled.append(self._fill(entry, avg_price, now, quantity=vol_exec or None,
+                                         fee=exch_fee))
             elif status in ("canceled", "expired"):
                 del self._resting[key]
                 if vol_exec > 0:
                     logger.warning("Maker entry partially filled: %s %.8f of %.8f",
                                    entry.pair, vol_exec, entry.quantity)
-                    filled.append(self._fill(entry, avg_price, now, quantity=vol_exec))
+                    filled.append(self._fill(entry, avg_price, now, quantity=vol_exec,
+                                             fee=exch_fee))
                 else:
                     self._no_fill(entry, f"exchange reported {status} with nothing executed",
                                   now)
@@ -256,7 +266,7 @@ class MakerBook:
             return
         try:
             await self._rest.cancel_order(entry.txid)
-        except Exception:
+        except Exception:  # noqa: BLE001 — logged; expiretm cancels it exchange-side anyway
             logger.warning("Cancel failed for %s (%s)", entry.pair, entry.txid, exc_info=True)
 
     def expire_due(self, now: datetime | None = None) -> None:

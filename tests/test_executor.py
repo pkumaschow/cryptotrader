@@ -47,11 +47,11 @@ async def test_sell_records_realized_pnl(test_config_path, tmp_path):
         sell = await executor.execute(Signal.SELL, "BTC/USD", 60000.0)
 
     assert sell is not None
-    assert sell.pnl == pytest.approx(10.0)  # (60000-50000) * 0.001
+    assert sell.pnl == pytest.approx(9.12)  # 10.00 gross - 0.40 buy fee - 0.48 sell fee
 
     stored = database.query_trades(settings.database.path, mode="test")
     sell_row = next(t for t in stored if t.side == Side.SELL)
-    assert sell_row.pnl == pytest.approx(10.0)  # persisted, not just on the object
+    assert sell_row.pnl == pytest.approx(9.12)  # persisted, not just on the object
 
 
 @pytest.mark.asyncio

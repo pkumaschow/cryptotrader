@@ -58,10 +58,14 @@ class Candle:
 class Trade:
     """An order the exchange accepted.
 
-    `pnl` is set on the closing leg only, FIFO-matched and gross of fees. It
-    stays None when a sell had no matching buy — honest, rather than a
-    fabricated zero. `txid` is the exchange's order id, which is what lets a
-    fill be matched back to this row during reconciliation.
+    `pnl` is set on the closing leg only, FIFO-matched and **net of fees** on
+    both legs. It stays None when a sell had no matching buy — honest, rather
+    than a fabricated zero. `fee` is the USD fee paid on this leg: the
+    exchange-reported fee where the bot learns it (maker fills), otherwise the
+    configured rate times notional. None only on rows recorded before fees were
+    tracked; statistics treats those as taker legs. `txid` is the exchange's
+    order id, which is what lets a fill be matched back to this row during
+    reconciliation.
     """
     pair: str
     side: Side
@@ -73,6 +77,7 @@ class Trade:
     pnl: float | None = None
     txid: str | None = None
     band_width: float | None = None
+    fee: float | None = None
     id: int | None = None
 
 

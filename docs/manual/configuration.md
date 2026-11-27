@@ -19,7 +19,8 @@ CRYPTOTRADER_CONFIG=/opt/cryptotrader/config/settings-staging.toml \
 | `max_daily_loss_usd` | — | Circuit breaker. Once realized losses since UTC midnight exceed this, every further order is refused for the rest of the day. |
 
 `max_daily_loss_usd` is mandatory and there is no safe default, so pick one you
-would actually accept losing in a day. It is evaluated on **realized** P&L, so
+would actually accept losing in a day. It is evaluated on **realized** P&L net
+of fees (`[execution] taker_fee_pct` and `maker_fee_pct`, default 0.80 and 0.40), so
 an open position falling in value does not trip it — `stop_loss_pct` is what
 covers that.
 

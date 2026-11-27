@@ -375,3 +375,24 @@ def test_reconcile_without_a_client_does_nothing(db, settings):
     book.add(_resting(db))
     assert asyncio.run(book.reconcile()) == []
     assert book.is_resting("BTC/USD", "bollinger")
+
+
+# --- fees (#41) ----------------------------------------------------------
+
+
+def test_paper_fill_records_the_maker_fee(db, settings):
+    book = MakerBook(db, maker_fee_pct=0.40)
+    book.add(_entry(db))
+    filled = book.on_tick(_tick(79_999.0))
+    expected = 80_000.0 * filled[0].quantity * 0.40 / 100
+    assert filled[0].fee == pytest.approx(expected)
+    assert database.query_trades(db)[0].fee == pytest.approx(expected)
+
+
+def test_exchange_reported_fee_wins_over_the_configured_rate(db, settings):
+    ex = _FakeExchange({"status": "closed", "vol_exec": 0.000625,
+                        "price": 79_950.0, "fee": "0.19987"})
+    book = MakerBook(db, rest_client=ex, maker_fee_pct=0.40)
+    book.add(_resting(db))
+    filled = asyncio.run(book.reconcile())
+    assert filled[0].fee == pytest.approx(0.19987)

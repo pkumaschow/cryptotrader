@@ -82,6 +82,7 @@ async def _poll_new_trades(trade_queue: asyncio.Queue[LogItem], db_path: str) ->
     # Seed cursors so we only pick up entries that arrive after monitor starts.
     last_trade_ts: datetime = datetime.now(UTC)
     last_reject_ts: datetime = last_trade_ts
+    failing = False
     while True:
         await asyncio.sleep(3)
         try:
@@ -102,8 +103,15 @@ async def _poll_new_trades(trade_queue: asyncio.Queue[LogItem], db_path: str) ->
                     trade_queue.put_nowait(item)
                 except asyncio.QueueFull:
                     pass
-        except Exception:  # noqa: S110
-            pass
+            if failing:
+                logger.info("Monitor poll recovered")
+                failing = False
+        # Monitor mode must outlive a locked or briefly unreadable DB, so any failure
+        # is retried on the next poll. Logged once per outage, not every 3 s (#46).
+        except Exception:  # noqa: BLE001
+            if not failing:
+                logger.warning("Monitor poll failed; retrying every 3s", exc_info=True)
+                failing = True
 
 
 async def _run_monitor(hidden_panels: set[str]) -> None:

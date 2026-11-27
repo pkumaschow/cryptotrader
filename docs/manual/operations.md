@@ -80,8 +80,12 @@ SELECT timestamp, pair, side, reason, detail
 FROM rejected_orders ORDER BY timestamp DESC LIMIT 20;
 ```
 
-`pnl` is recorded on the closing leg, FIFO-matched, and is **gross of fees** —
-subtract roughly 1.6% of notional per round trip. A `NULL` pnl on a sell means
+`pnl` is recorded on the closing leg, FIFO-matched, and is **net of fees** on
+both legs. `fee` holds the USD fee for each leg: the exchange-reported fee on
+a maker fill, otherwise `taker_fee_pct`/`maker_fee_pct` times notional. Rows
+written before fees were tracked have a `NULL` fee and a gross `pnl`;
+`statistics` recomputes them net, charging those legs the 0.80% taker rate. A
+`NULL` pnl on a sell means
 there was no matching buy, which is the honest answer rather than a fabricated
 zero.
 

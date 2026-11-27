@@ -85,6 +85,11 @@ def init_db(path: str, read_only: bool = False) -> None:
             conn.execute("ALTER TABLE trades ADD COLUMN band_width REAL")
         except sqlite3.OperationalError:
             pass  # column already exists
+        # Migration: per-leg fee in USD (NULL on rows from before fees were tracked)
+        try:
+            conn.execute("ALTER TABLE trades ADD COLUMN fee REAL")
+        except sqlite3.OperationalError:
+            pass  # column already exists
         # Migration: unique guard against concurrent-instance duplicate trades
         try:
             conn.execute(
@@ -137,12 +142,13 @@ def insert_trade(path: str, trade: Trade) -> int:
             cursor = conn.execute(
                 """
                 INSERT INTO trades
-                    (pair, side, price, quantity, timestamp, mode, strategy, pnl, txid, band_width)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (pair, side, price, quantity, timestamp, mode, strategy, pnl, txid,
+                     band_width, fee)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (trade.pair, trade.side.value, trade.price, trade.quantity,
                  trade.timestamp.isoformat(), trade.mode, trade.strategy, trade.pnl, trade.txid,
-                 trade.band_width),
+                 trade.band_width, trade.fee),
             )
             return cursor.lastrowid  # type: ignore[return-value]
     except sqlite3.IntegrityError as exc:
@@ -185,6 +191,17 @@ def query_candles(path: str, pair: str, timeframe: int, limit: int) -> list[Cand
         )
         for row in reversed(rows)
     ]
+
+
+def latest_candle_time(path: str, pair: str, timeframe: int,
+                       read_only: bool = False) -> datetime | None:
+    """Open time of the newest stored candle for a pair, or None if there are none."""
+    with _connect(path, read_only=read_only) as conn:
+        row = conn.execute(
+            "SELECT MAX(timestamp) AS ts FROM candles WHERE pair = ? AND timeframe = ?",
+            (pair, timeframe),
+        ).fetchone()
+    return datetime.fromisoformat(row["ts"]) if row and row["ts"] else None
 
 
 def insert_rejected_order(path: str, order: RejectedOrder) -> int:
@@ -334,6 +351,7 @@ def query_trades(
             strategy=row["strategy"] if "strategy" in row.keys() else "unknown",
             pnl=row["pnl"], txid=row["txid"],
             band_width=row["band_width"] if "band_width" in row.keys() else None,
+            fee=row["fee"] if "fee" in row.keys() else None,
         )
         for row in rows
     ]

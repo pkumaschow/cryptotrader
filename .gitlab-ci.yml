@@ -113,10 +113,8 @@ deploy-staging:
   before_script:
     - apk add --no-cache openssh-client rsync bash
     - eval $(ssh-agent -s)
-    - echo "$PI_SSH_PRIVATE_KEY" | base64 -d > /tmp/pi_key
-    - chmod 600 /tmp/pi_key
-    - ssh-add /tmp/pi_key
-    - rm /tmp/pi_key
+    # Pipe the key straight into the agent so it never touches disk (#9).
+    - echo "$PI_SSH_PRIVATE_KEY" | base64 -d | ssh-add -
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - echo "$PI_SSH_HOST_KEY" >> ~/.ssh/known_hosts
     - chmod 600 ~/.ssh/known_hosts
@@ -138,10 +136,8 @@ deploy:
   before_script:
     - apk add --no-cache openssh-client rsync bash
     - eval $(ssh-agent -s)
-    - echo "$PI_SSH_PRIVATE_KEY" | base64 -d > /tmp/pi_key
-    - chmod 600 /tmp/pi_key
-    - ssh-add /tmp/pi_key
-    - rm /tmp/pi_key
+    # Pipe the key straight into the agent so it never touches disk (#9).
+    - echo "$PI_SSH_PRIVATE_KEY" | base64 -d | ssh-add -
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - echo "$PI_SSH_HOST_KEY" >> ~/.ssh/known_hosts
     - chmod 600 ~/.ssh/known_hosts
@@ -227,13 +223,17 @@ provenance:
       PYEOF
 
       # Sign provenance with cosign key-pair (SLSA Level 2 — authenticated provenance)
-      echo "$COSIGN_PRIVATE_KEY" | base64 -d > /tmp/cosign.key
+      # umask makes the key file 0600 from creation, closing the window a
+      # write-then-chmod leaves open; the trap removes it even if signing fails (#10).
+      COSIGN_KEY_FILE=$(umask 077 && mktemp)
+      trap 'rm -f "$COSIGN_KEY_FILE"' EXIT
+      echo "$COSIGN_PRIVATE_KEY" | base64 -d > "$COSIGN_KEY_FILE"
       COSIGN_PASSWORD="$COSIGN_PASSWORD" cosign sign-blob \
-        --key /tmp/cosign.key \
+        --key "$COSIGN_KEY_FILE" \
         --bundle provenance.bundle \
         --yes \
         provenance.json
-      rm -f /tmp/cosign.key
+      rm -f "$COSIGN_KEY_FILE"
   artifacts:
     name: "provenance-$CI_COMMIT_SHORT_SHA"
     paths:

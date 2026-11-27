@@ -189,7 +189,7 @@ class KrakenRest:
         try:
             await self._post("CancelOrder", {"txid": txid})
             logger.info("Cancelled order txid=%s", txid)
-        except Exception:
+        except Exception:  # noqa: BLE001 — logged; an already-closed order is not an error
             logger.warning("Cancel failed for txid=%s (may already be closed)",
                            txid, exc_info=True)
 

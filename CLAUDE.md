@@ -1,5 +1,9 @@
 # CryptoTrader — AI Assistant Guide
 
+## Ownership
+
+You are the owner and long-term maintainer of this codebase and its design is up to you.
+
 ## Project Overview
 
 Python asyncio trading bot that connects to the Kraken exchange via WebSocket, evaluates price
@@ -157,15 +161,17 @@ Strategies that need candle history call `restore(db_path, pair)` on startup to 
 
 ## Deployment
 
-```bash
-# Deploy to Raspberry Pi (local network)
-bash deploy/deploy-local.sh
+**Every production change goes through GitLab CI/CD.** Merge to `main` → pipeline runs lint,
+tests, Trivy and `deploy-staging` automatically → production is the manual `deploy` job
+(`deploy/deploy.sh`). No other path reaches `/opt/cryptotrader`.
 
-# Skip git pull (deploy working tree as-is)
-bash deploy/deploy-local.sh --skip-pull
+```bash
+# Break-glass only — when GitLab CI itself is unavailable
+bash deploy/deploy-local.sh --break-glass
 ```
 
-Ansible playbook at `deploy/playbook.yml`. Systemd service at `deploy/cryptotrader.service`.
+`deploy/playbook.yml` is for provisioning a fresh host, not for deploys. Systemd service at
+`deploy/cryptotrader.service`.
 The service runs headless; use `--tui` from a terminal to monitor it live.
 
 **Health monitoring:** the bot serves `/health` on port `8080` (DB + Kraken checks). A
@@ -212,8 +218,16 @@ cosign verify-blob --key cosign.pub --bundle provenance.bundle provenance.json
 
 ### Never edit code directly on deployment targets
 
-Never `sed`, write, or edit files on the Pi under `/opt/cryptotrader/` or `/opt/cryptotrader-staging/`. All fixes go in `~/project/cryptotrader/`, committed, then deployed via the GitLab CI/CD pipeline (manual deploy stage) or Ansible. SSH to the Pi is for inspection and log reading ONLY — direct changes are untracked, not reproducible, and get overwritten on the next deploy.
+Never `sed`, write, or edit files on the Pi under `/opt/cryptotrader/` or `/opt/cryptotrader-staging/`. All fixes go in `~/project/cryptotrader/`, committed, merged, then deployed via the GitLab CI/CD pipeline (manual `deploy` job) — no Ansible runs, no `deploy-local.sh` without `--break-glass`. This includes permission and config fixes on the Pi. SSH to the Pi is for inspection and log reading ONLY — direct changes are untracked, not reproducible, and get overwritten on the next deploy.
 
 ### Analysis: report only on production-active strategies
 
 When analyzing strategies, filter to live trades only. The `trades` table has a `mode` column — use `WHERE mode='production'` to get exactly the live set. This beats filtering by strategy name (disabled strategies' historical trades AND test-mode runs of the active strategy both pollute a name filter). Config lives at `/opt/cryptotrader/config/settings.toml`. (Verified 2026-05-26: production = `bollinger` on BTC/ETH/SOL, 11 trades.)
+
+### The Pi has no RTC: a stale clock after power loss breaks Kraken nonces
+
+After a power loss the Pi boots with a stale clock. Kraken then rejects nonces while `/health` still reports ok, so a healthy health check proves nothing here. Mitigated by chrony static-IP sources, `chrony-wait`, and `time-sync.target` drop-ins on the bot units. Check the clock first when Kraken starts rejecting orders after an outage.
+
+### CVE bumps: keep requirements.lock in sync with uv.lock
+
+The Pi deploy installs `requirements.lock` (`deploy/playbook.yml`), not `uv.lock`, so a bump to `uv.lock` alone never reaches production. Sync the pins in both. Audit with `--all-extras`, because CI's trivy dependency scan also covers the dev extras.

@@ -9,6 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Broad `except Exception` handlers no longer fail silently** (#46). The
+  monitor-mode poller swallowed every error without a trace. It now logs one
+  warning per outage, with the traceback, plus a recovery line. The TUI trade
+  log logs a failed history load, and the health panel catches only network
+  and JSON errors. Ruff's `BLE` rule is on, so every remaining broad handler
+  carries a `noqa` with its reason. The audit's larger finding, order
+  recording after Kraken accepts an order, is #48.
+
+- **The bollinger exit gate charged maker entries the taker fee** (#42). With
+  maker entries live, a round trip costs ~1.2% (0.40% in, 0.80% out), but the
+  gate demanded ~1.6% and held exits that would have been profitable. It now
+  charges the entry what the trade log recorded it paying, and `fee_pct` for
+  the market-order exit. Entries with no recorded fee still use `fee_pct`.
+
+- **A failed deploy could leave the bot running on a wiped virtualenv** (#39).
+  `deploy.sh` ran `python3 -m venv --clear venv` and `pip install` while the
+  service was still up, so a PyPI failure aborted the deploy with the old process
+  on a half-built venv. Each deploy now builds `venvs/<commit>-<timestamp>`,
+  swaps the `venv` symlink only after the service stops, confirms the service
+  is up, and keeps the previous venv for rollback. `deploy-local.sh` uses the
+  same layout, and it and the Ansible sync now exclude `venvs/` so `--delete`
+  cannot remove the live venv.
+
+- **`--tui` and `--monitor-only` crashed on start with an ImportError.** The
+  health panel imported `_deployed_at`, which the #40 fix replaced, and no test
+  imported the TUI. The panel now shows the deploy time and commit from
+  `BUILD_INFO`, and a new test imports every module so a broken import fails CI.
+
+- **Realized P&L is now net of fees, so the daily loss limit sees real losses**
+  (#41). It was gross, while each round trip costs ~1.2% (maker entry) to 1.6%
+  (taker both legs) of notional, so `max_daily_loss_usd` tripped late and a
+  flat round trip counted as break-even. Each trade now stores its USD `fee`
+  (exchange-reported on maker fills, otherwise `[execution] taker_fee_pct` /
+  `maker_fee_pct` times notional), and `pnl`, `compute()` and `daily_pnl()`
+  subtract both legs. Legacy rows with no fee are charged the 0.80% taker rate.
+  Their stored `pnl` stays gross until re-backfilled (#29).
+
+- **`/health` `deployed_at` now changes on every deploy** (#40). It read the
+  mtime of `__init__.py`, which rsync preserves. `deploy.sh` now writes a
+  `BUILD_INFO` marker with the deploy time and commit, and `/health` reports
+  both (`"unknown"` when the marker is absent).
+- **`/health` polls no longer flood journald** (#21). The aiohttp access log is
+  off for the health server, removing ~2,880 lines a day.
+- **CI keys no longer sit in `/tmp` during a race window** (#9, #10). The deploy
+  key is piped straight into `ssh-agent`; the cosign key is written to a
+  `mktemp` file created 0600 and removed by a trap.
+
 - **A crash in any task left the bot hung and silent.** When the trader, maker
   or health task raised, `asyncio.run` cancelled the WebSocket feed, which
   treated that cancel as a dropped connection and reconnected forever. The
@@ -18,7 +65,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   process exits and `Restart=always` brings it back. The watchdog's reconnect
   path is unchanged.
 
+### Changed
+
+- **SOL/USD buys are sized by `budget_usd = 50.00`** like BTC and ETH (#22),
+  replacing the fixed 0.5 SOL lot.
+
 ### Added
+
+- **`/health` reports trading liveness** (#16). A new `trading` check reads the
+  DB: a pair with no hourly candle for 3 h degrades `/health` to 503, which
+  catches a stalled trader loop that connectivity checks reported as `ok`. Open
+  positions, their age and the last trade are reported per pair. A 75-minute
+  grace after restart avoids false alarms.
+- **Suppressed bollinger breakouts are logged with the reason** (#17): bands not
+  widening, band width under `min_band_width_pct`, or the trend filter. A quiet
+  market can now be told apart from a bug in the logs.
 
 - **`stop_on_tick` bollinger option** (default off). Checks the stop-loss on
   every tick instead of only at the hourly close, so a fast drop exits near the

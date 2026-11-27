@@ -10,6 +10,9 @@ set -euo pipefail
 PI_USER="${PI_USER:-peterk}"
 PI_HOST="${PI_HOST:?set PI_HOST to your deployment target}"
 DEPLOY_PATH="/opt/cryptotrader"
+# Same venv layout as deploy/deploy.sh (#39): build under venvs/, swap the
+# `venv` symlink just before the restart.
+VENV_ID="local-$(date -u +%Y%m%d%H%M%S)"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 SKIP_PULL=false
@@ -59,6 +62,7 @@ rsync -avz --delete \
   --chmod=Do-w,Fo-w \
   --exclude='.git' \
   --exclude='venv' \
+  --exclude='venvs' \
   --exclude='.venv' \
   --exclude='__pycache__' \
   --exclude='*.pyc' \
@@ -91,9 +95,10 @@ echo "==> Installing dependencies on Pi..."
 ssh "${PI_USER}@${PI_HOST}" "
   set -e
   cd ${DEPLOY_PATH}
-  python3 -m venv venv
-  venv/bin/pip install --quiet --upgrade pip
-  venv/bin/pip install --quiet -e .
+  mkdir -p venvs
+  python3 -m venv venvs/${VENV_ID}
+  venvs/${VENV_ID}/bin/pip install --quiet --upgrade pip
+  venvs/${VENV_ID}/bin/pip install --quiet -e .
   echo '    Dependencies installed.'
 "
 
@@ -124,6 +129,11 @@ echo ""
 echo "==> Installing and restarting systemd service..."
 ssh "${PI_USER}@${PI_HOST}" "
   set -e
+  cd ${DEPLOY_PATH}
+  if [ -d venv ] && [ ! -L venv ]; then mv venv venvs/legacy-${VENV_ID}; fi
+  if [ -L venv ]; then basename \"\$(readlink venv)\" > venvs/.previous; fi
+  if [ -d venvs/legacy-${VENV_ID} ]; then echo legacy-${VENV_ID} > venvs/.previous; fi
+  ln -sfn venvs/${VENV_ID} venv
   sudo cp ${DEPLOY_PATH}/deploy/cryptotrader.service /etc/systemd/system/
   sudo systemctl daemon-reload
   sudo systemctl enable cryptotrader

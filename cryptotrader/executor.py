@@ -253,17 +253,18 @@ class TradeExecutor:
 
         trade = Trade(pair=pair, side=side, price=price,
                       quantity=quantity, mode=mode, strategy=strategy,
-                      timestamp=datetime.now(UTC), band_width=band_width)
+                      timestamp=datetime.now(UTC), band_width=band_width,
+                      fee=price * quantity * settings.execution.taker_fee_pct / 100)
 
         # Record realized P&L on the closing (sell) leg, FIFO-matched against the
         # open entry buy. Computed before insert so query_trades sees only prior
-        # trades. Same convention as statistics.compute() (gross of fees).
+        # trades. Same convention as statistics.compute(): net of both legs' fees.
         if side == Side.SELL:
             from cryptotrader.statistics import realized_pnl_for_sell
             trade.pnl = realized_pnl_for_sell(
                 pair=pair, mode=mode, sell_price=price,
                 sell_quantity=quantity, strategy=strategy,
-                db_path=settings.database.path,
+                db_path=settings.database.path, sell_fee=trade.fee,
             )
 
         if mode == "test":

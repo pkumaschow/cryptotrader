@@ -1,6 +1,11 @@
-"""Tests for the health check server caching behaviour."""
+"""Tests for the health check server caching behaviour.
+
+Every check is stubbed: the trading check reads whatever database the settings
+point at, which differs between a dev checkout and a clean CI clone.
+"""
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -44,6 +49,7 @@ async def test_cache_miss_makes_live_calls(test_config_path, mock_checks, monkey
     )
     with (
         patch("cryptotrader.health._check_database", return_value=db_ok) as mock_db,
+        patch("cryptotrader.health._check_trading", return_value={"status": "ok"}),
         kraken_patch as mock_kraken,
     ):
         app = await _make_app()
@@ -69,6 +75,7 @@ async def test_cache_hit_skips_live_calls(test_config_path, mock_checks, monkeyp
     )
     with (
         patch("cryptotrader.health._check_database", return_value=db_ok) as mock_db,
+        patch("cryptotrader.health._check_trading", return_value={"status": "ok"}),
         kraken_patch as mock_kraken,
     ):
         app = await _make_app()
@@ -98,6 +105,7 @@ async def test_cache_expired_makes_new_calls(test_config_path, mock_checks, monk
     )
     with (
         patch("cryptotrader.health._check_database", return_value=db_ok) as mock_db,
+        patch("cryptotrader.health._check_trading", return_value={"status": "ok"}),
         kraken_patch as mock_kraken,
     ):
         app = await _make_app()
@@ -116,6 +124,7 @@ async def test_uptime_seconds_is_live(test_config_path, mock_checks, monkeypatch
 
     with (
         patch("cryptotrader.health._check_database", return_value=db_ok),
+        patch("cryptotrader.health._check_trading", return_value={"status": "ok"}),
         patch("cryptotrader.health._check_kraken", new_callable=AsyncMock, return_value=kraken_ok),
     ):
         app = await _make_app()
@@ -139,6 +148,7 @@ async def test_degraded_status_on_check_failure(test_config_path, monkeypatch):
 
     with (
         patch("cryptotrader.health._check_database", return_value=db_err),
+        patch("cryptotrader.health._check_trading", return_value={"status": "ok"}),
         patch("cryptotrader.health._check_kraken", new_callable=AsyncMock, return_value=kraken_ok),
     ):
         app = await _make_app()
@@ -149,3 +159,59 @@ async def test_degraded_status_on_check_failure(test_config_path, monkeypatch):
 
     assert data["status"] == "degraded"
     assert data["checks"]["database"]["status"] == "error"
+
+
+def test_build_info_reads_deploy_marker(tmp_path):
+    """deployed_at and commit come from the BUILD_INFO deploy.sh writes (#40)."""
+    marker = tmp_path / "BUILD_INFO"
+    marker.write_text("deployed_at=2026-11-27T09:00:00Z\ncommit=abc1234\n")
+    assert health_module._build_info(marker) == {
+        "deployed_at": "2026-11-27T09:00:00Z", "commit": "abc1234",
+    }
+
+
+def test_build_info_missing_is_unknown(tmp_path):
+    """No marker (a dev checkout) reports unknown rather than a misleading mtime."""
+    assert health_module._build_info(tmp_path / "absent") == {
+        "deployed_at": "unknown", "commit": "unknown",
+    }
+
+
+async def test_health_server_has_no_access_log(monkeypatch):
+    """The 30s /health poll must not write an access line per request (#21)."""
+    from aiohttp import web
+
+    seen: dict = {}
+    real_init = web.AppRunner.__init__
+
+    def spy(self, app, **kwargs):
+        seen.update(kwargs)
+        real_init(self, app, **kwargs)
+
+    monkeypatch.setattr(web.AppRunner, "__init__", spy)
+    monkeypatch.setattr(web.TCPSite, "start", AsyncMock())
+    task = asyncio.create_task(health_module.run(port=0))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "access_log" in seen and seen["access_log"] is None
+
+
+async def test_stale_trading_degrades_health(test_config_path, monkeypatch):
+    """A failed trading check alone turns /health into a 503 (#16)."""
+    monkeypatch.setenv("CRYPTOTRADER_CONFIG", test_config_path)
+    with (
+        patch("cryptotrader.health._check_database", return_value={"status": "ok"}),
+        patch("cryptotrader.health._check_kraken", new_callable=AsyncMock,
+              return_value={"status": "ok", "kraken_status": "online"}),
+        patch("cryptotrader.health._check_trading",
+              return_value={"status": "error", "detail": "no candle for >3h: BTC/USD"}),
+    ):
+        app = await _make_app()
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.get("/health")
+            data = await resp.json()
+    assert resp.status == 503
+    assert data["status"] == "degraded"
+    assert data["checks"]["trading"]["detail"].startswith("no candle")
