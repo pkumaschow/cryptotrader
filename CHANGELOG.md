@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-27
+
+P&L and the daily loss limit are now net of fees, the exit gate charges maker
+entries their real fee, deploys can no longer leave the bot on a wiped
+virtualenv, and `/health` reports whether the strategies are still evaluating.
+Two changes alter live trading: SOL/USD buys are sized by `budget_usd`, and
+small mid-band exits that clear real fees now sell.
+
 ### Fixed
 
 - **Broad `except Exception` handlers no longer fail silently** (#46). The
