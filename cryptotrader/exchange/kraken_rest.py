@@ -138,14 +138,22 @@ class KrakenRest:
             raise RuntimeError(f"Kraken API error: {result['error']}")
         return result.get("result", {})
 
-    async def place_order(self, pair: str, side: str, volume: float) -> str:
-        """Place a market order. Returns the transaction ID."""
-        result = await self._post("AddOrder", {
+    async def place_order(self, pair: str, side: str, volume: float,
+                          userref: int | None = None) -> str:
+        """Place a market order. Returns the transaction ID.
+
+        `userref` tags the order so `find_order_by_userref` can tell whether it
+        exists when the reply is lost (#48).
+        """
+        data: dict[str, Any] = {
             "pair": pair,
             "type": side,
             "ordertype": "market",
             "volume": str(volume),
-        })
+        }
+        if userref is not None:
+            data["userref"] = str(userref)
+        result = await self._post("AddOrder", data)
         txids = result.get("txid", [])
         if not txids:
             raise RuntimeError("Kraken returned no txid for order")
@@ -178,6 +186,19 @@ class KrakenRest:
         logger.info("Post-only limit placed: %s %s %s @ %s expire=+%ss txid=%s",
                     side, volume, pair, price, expire_seconds, txids[0])
         return txids[0]
+
+    async def find_order_by_userref(self, userref: int) -> str | None:
+        """The txid of the order tagged `userref`, or None when Kraken has none.
+
+        Checks open orders, then closed ones. Raises when either query fails:
+        "could not ask" must never read as "no such order".
+        """
+        for endpoint, key in (("OpenOrders", "open"), ("ClosedOrders", "closed")):
+            result = await self._post(endpoint, {"userref": str(userref)})
+            orders = result.get(key) or {}
+            if orders:
+                return next(iter(orders))
+        return None
 
     async def order_status(self, txid: str) -> dict[str, Any]:
         """Raw QueryOrders record: status, vol_exec, price, fee."""

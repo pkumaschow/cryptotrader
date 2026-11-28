@@ -29,6 +29,7 @@ _REJECT_TAGS: dict[RejectReason, str] = {
     RejectReason.NO_OPEN_POSITION:     "NO POSN ",
     RejectReason.BALANCE_CHECK_FAILED: "BAL FAIL",
     RejectReason.MAKER_NO_FILL:        "NO FILL ",
+    RejectReason.PAIR_HALTED:          "HALTED  ",
 }
 
 

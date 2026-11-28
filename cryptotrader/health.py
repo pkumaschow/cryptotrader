@@ -77,6 +77,7 @@ def _check_trading(db_path: str, pairs: list[str], mode: str, uptime_s: float,
     them on each close. Open positions and the last trade are reported, not
     judged: a long idle spell in a quiet market is normal.
     """
+    from cryptotrader import order_journal
     from cryptotrader.db import database
     from cryptotrader.statistics import open_position_quantity
 
@@ -106,8 +107,15 @@ def _check_trading(db_path: str, pairs: list[str], mode: str, uptime_s: float,
                 info["last_trade_age_h"] = round(
                     (now - trades[-1].timestamp).total_seconds() / 3600, 1)
             per_pair[pair] = info
+        halted = order_journal.halted_pairs(db_path)
     except Exception as exc:  # noqa: BLE001 — any failure is a failed check, reported
         return {"status": "error", "detail": str(exc)}
+    if halted:
+        # An order the trade log is missing (#48): no grace period applies.
+        return {"status": "error",
+                "detail": f"trading halted, order missing from the trade log: "
+                          f"{', '.join(sorted(halted))}",
+                "pairs": per_pair}
     if stale and uptime_s >= STARTUP_GRACE_SECONDS:
         return {"status": "error",
                 "detail": f"no candle for >{STALE_CANDLE_HOURS:g}h: {', '.join(stale)}",

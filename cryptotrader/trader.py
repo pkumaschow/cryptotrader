@@ -16,6 +16,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 
+from cryptotrader import order_journal
 from cryptotrader.config import get_secrets, get_settings
 from cryptotrader.executor import TradeExecutor
 from cryptotrader.maker import MakerBook
@@ -62,6 +63,13 @@ class Trader:
                                        maker_book=self._maker_book)
         if rest is not None:
             self._executor.set_rest_client(rest)
+        # Record any order a failed write left in the journal before strategies
+        # restore, so they restore from the position the account holds (#48).
+        halted = order_journal.replay(settings.database.path)
+        if halted:
+            logger.critical("Trading halted for %s: orders in %s are not in the trade "
+                            "log yet", ", ".join(sorted(halted)),
+                            order_journal.journal_path(settings.database.path))
         self._strategies: dict[str, list[Strategy]] = {}
         for pair, cfg in settings.currencies.items():
             if settings.mode.active == "test":

@@ -44,7 +44,9 @@ Illustrative values, not taken from a live bot:
   loop has stopped. That is the silent-hang case connectivity checks miss. The first 75 min
   after a restart are exempt while the first live candle closes. Open positions, their age and
   the last trade are reported but never fail the check: a long idle spell in a quiet market is
-  normal. Pairs with no stored candles are not judged.
+  normal. Pairs with no stored candles are not judged. The check also fails, with no grace
+  period, while any pair is **halted** (#48): an order Kraken accepted is missing from the
+  trade log and waits in `<db>.unrecorded.jsonl`. See "Halted pairs" below.
 - Results are cached for 10s (`CACHE_TTL`) so frequent polling can't hammer Kraken or the DB.
 
 > **Note / future work:** `/health` does **not** directly reflect WebSocket feed staleness
@@ -53,6 +55,22 @@ Illustrative values, not taken from a live bot:
 > (`KrakenWebSocket.feed_healthy`), but it is not surfaced in `/health`. Wiring
 > `feed_healthy` into the endpoint would let the monitor catch WS drops (the original
 > "failing once an hour" symptom), which a REST `SystemStatus` check cannot see.
+
+### Halted pairs (#48)
+
+When the trade-log write fails after Kraken accepted an order, the bot retries three times.
+If the write still fails, it appends the trade to `<db>.unrecorded.jsonl` (beside the
+database) and halts that pair. The same happens when `place_order` raises and a lookup by the
+order's `userref` cannot tell whether the order exists. A halted pair refuses every order,
+recorded as `pair_halted` (`HALTED` in the TUI), and logs `TRADING HALTED for <pair>` at
+CRITICAL.
+
+No manual step is needed in the normal case. Each refused order, and each restart (before
+strategies restore), replays the journal into the trade log and asks Kraken about unknown
+orders. Once the journal is empty the pair trades again. A pair stays halted only while the
+database keeps failing, Kraken keeps failing to answer, or a journal line is unreadable (that
+halts every pair). Then fix the cause, or settle the entry by hand against Kraken's trade
+history and delete its line.
 
 ## Desktop monitor (`kraken-monitor.sh`)
 

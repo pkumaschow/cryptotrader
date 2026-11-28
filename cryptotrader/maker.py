@@ -23,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from cryptotrader import order_journal
 from cryptotrader.db import database
 from cryptotrader.models import PriceTick, RejectedOrder, RejectReason, Side, Trade
 
@@ -132,10 +133,10 @@ class MakerBook:
                       quantity=qty, mode=entry.mode,
                       strategy=entry.strategy, timestamp=now,
                       band_width=entry.band_width, txid=entry.txid, fee=fee)
-        try:
-            trade.id = database.insert_trade(self._db_path, trade)
-        except Exception:
-            logger.error("Failed to record maker fill for %s", entry.pair, exc_info=True)
+        # The fill is real, so a failed write is retried and then journalled
+        # with the pair halted. Swallowing it left the strategy long and the log
+        # flat, and the exit was refused for want of a position (#48).
+        trade.id = order_journal.record_trade(self._db_path, trade)
         waited = (now - entry.placed_at).total_seconds()
         logger.info("Maker entry FILLED: %s %.8f @ %.2f after %.0fs",
                     entry.pair, entry.quantity, price, waited)

@@ -27,3 +27,5 @@ public/
 
 # Written by deploy/deploy.sh at deploy time
 BUILD_INFO
+*.db.unrecorded.jsonl
+*.db.unrecorded.tmp

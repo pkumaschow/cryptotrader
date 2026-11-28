@@ -90,6 +90,7 @@ class RejectReason(StrEnum):
     NO_OPEN_POSITION = "no_open_position"
     BALANCE_CHECK_FAILED = "balance_check_failed"
     MAKER_NO_FILL = "maker_no_fill"
+    PAIR_HALTED = "pair_halted"
 
 
 @dataclass

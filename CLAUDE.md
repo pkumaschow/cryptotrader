@@ -28,6 +28,7 @@ and a SQLite trade log. Runs in **test mode** (paper trading, all strategies sim
 main.py            Entry point — wires components, starts event loop
 trader.py          Core loop — consumes price ticks, dispatches to strategies, calls executor
 executor.py        Places orders via Kraken REST, writes trades to DB
+order_journal.py   Orders Kraken accepted that the trade log is missing; halts and replays them
 candles.py         Aggregates price ticks into OHLC candles for strategies
 strategy/
   base.py          Abstract Strategy — evaluate(tick) → Signal | None

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **An order Kraken accepted can no longer vanish from the trade log** (#48). Before this,
+  a failed trade-log write after a market order rolled the strategy back and crashed. On
+  restart the strategy was flat while the account was long. A failed maker-fill write was
+  logged and swallowed, which left the strategy long and the log flat, so the exit was
+  refused. Both writes now retry, and then go to a journal (`<db>.unrecorded.jsonl`) with the
+  pair halted. The journal replays itself into the trade log on the next order attempt or
+  restart. Market orders carry a `userref`, so when `place_order` raises, the bot asks Kraken
+  whether the order exists before treating it as refused. `/health` fails while any pair is
+  halted.
+
 ## [1.3.0] - 2026-11-27
 
 P&L and the daily loss limit are now net of fees, the exit gate charges maker

@@ -306,6 +306,13 @@ def query_deposits(
     ]
 
 
+def has_txid(path: str, txid: str) -> bool:
+    """Whether a trade with this exchange order id is already recorded."""
+    with _connect(path) as conn:
+        row = conn.execute("SELECT 1 FROM trades WHERE txid = ? LIMIT 1", (txid,)).fetchone()
+    return row is not None
+
+
 def query_trades(
     path: str,
     pair: str | None = None,

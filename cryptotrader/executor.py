@@ -20,6 +20,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 
+from cryptotrader import order_journal
 from cryptotrader.config import get_secrets, get_settings
 from cryptotrader.db import database
 from cryptotrader.models import RejectedOrder, RejectReason, Side, Signal, Trade
@@ -62,6 +63,8 @@ class TradeExecutor:
         self._tui_queue = tui_queue
         self._rest_client: object | None = None
         self._maker_book = maker_book
+        #: Seconds between userref lookups after a failed place_order (#48).
+        self.lookup_delay = 2.0
 
     def set_rest_client(self, client: object) -> None:
         """Inject an exchange client, chiefly so tests can supply a fake."""
@@ -152,6 +155,36 @@ class TradeExecutor:
                 pair, Side.BUY.value, quantity, price, cfg.maker_wait_seconds)
         self._maker_book.add(entry)  # type: ignore[union-attr]
 
+    async def _locate(self, pair: str, userref: int, trade: Trade,
+                      exc: Exception) -> str | None:
+        """After place_order raised: the txid if Kraken has the order, else None.
+
+        Returns "" when Kraken still cannot say after three lookups. The trade
+        is then journalled as of unknown outcome and the pair halted, and the
+        caller treats it as placed: a market order that reached Kraken fills.
+        """
+        logger.error("place_order raised for %s (%s: %s) — checking whether Kraken "
+                     "has userref %d", pair, type(exc).__name__, exc, userref)
+        last_error = f"{type(exc).__name__}: {exc}"
+        absent = 0
+        for attempt in range(3):
+            if attempt:
+                await asyncio.sleep(self.lookup_delay)
+            try:
+                txid = await self._rest_client.find_order_by_userref(userref)  # type: ignore[union-attr]
+            except Exception as lookup_exc:  # noqa: BLE001 — counts as "cannot tell"
+                last_error = f"lookup failed: {type(lookup_exc).__name__}: {lookup_exc}"
+                continue
+            if txid is not None:
+                logger.warning("Kraken has the order after all: %s txid=%s", pair, txid)
+                return txid
+            absent += 1
+        if absent == 3:
+            return None
+        order_journal.journal(get_settings().database.path, trade,
+                              order_journal.UNKNOWN, last_error, userref=userref)
+        return ""
+
     async def execute(self, signal: Signal, pair: str, price: float,
                       strategy: str = "unknown",
                       band_width: float | None = None,
@@ -178,6 +211,24 @@ class TradeExecutor:
         side = Side.BUY if signal == Signal.BUY else Side.SELL
 
         quantity = currency_cfg.quantity
+
+        # A pair with an order the trade log may be missing trades no further
+        # until that order is accounted for: every later decision, sells
+        # included, would be made from a wrong position (#48).
+        db_path = settings.database.path
+        if order_journal.is_halted(pair, order_journal.halted_pairs(db_path)):
+            if mode == "production":
+                self._ensure_rest_client()
+            still = await order_journal.resolve(
+                db_path, self._rest_client if mode == "production" else None)
+            if order_journal.is_halted(pair, still):
+                logger.critical("Refusing %s %s [%s]: trading is halted for the pair "
+                                "until %s resolves", side.value.upper(), pair, strategy,
+                                order_journal.journal_path(db_path))
+                self._reject(pair, side, price, quantity, RejectReason.PAIR_HALTED,
+                             "an earlier order is missing from the trade log",
+                             mode, strategy)
+                return None
 
         if mode == "production" and side == Side.BUY:
             self._ensure_rest_client()
@@ -273,11 +324,22 @@ class TradeExecutor:
                         side.value.upper(), pair, trade.quantity, price, strategy)
         elif mode == "production":
             self._ensure_rest_client()
-            txid = await self._rest_client.place_order(pair, side.value, trade.quantity)  # type: ignore[union-attr]
-            trade.txid = txid
-            trade.id = database.insert_trade(settings.database.path, trade)
+            userref = order_journal.new_userref()
+            try:
+                trade.txid = await self._rest_client.place_order(  # type: ignore[union-attr]
+                    pair, side.value, trade.quantity, userref=userref)
+            except Exception as exc:
+                # The order may exist even though the reply never arrived. Ask
+                # Kraken before letting the caller roll the strategy back.
+                found = await self._locate(pair, userref, trade, exc)
+                if found is None:
+                    raise  # Kraken confirms no such order: a genuine refusal
+                trade.txid = found or None
+            if trade.txid is not None:
+                # From here the order exists; nothing may roll the strategy back.
+                trade.id = order_journal.record_trade(db_path, trade)
             logger.info("[PROD] %s %s %.8f @ %.2f  [%s]  txid=%s",
-                        side.value.upper(), pair, trade.quantity, price, strategy, txid)
+                        side.value.upper(), pair, trade.quantity, price, strategy, trade.txid)
         else:
             raise RuntimeError(f"Unknown mode: {mode!r}")
 

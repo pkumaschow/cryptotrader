@@ -26,7 +26,7 @@ class _FakeRest:
     async def get_balance(self) -> dict[str, float]:
         return {"ZUSD": self._balance}
 
-    async def place_order(self, pair: str, side: str, qty: float) -> str:
+    async def place_order(self, pair: str, side: str, qty: float, userref=None) -> str:
         self.orders.append((pair, side, qty))
         return "TXFAKE-00001"
 
