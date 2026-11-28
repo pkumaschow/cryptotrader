@@ -135,24 +135,32 @@ class TradeExecutor:
 
     async def _rest_maker_entry(self, pair: str, price: float, quantity: float,
                                 strategy: str, mode: str, band_width: float | None,
-                                on_reject: object | None) -> None:
-        """Post the entry and hand it to the book; it resolves from later ticks."""
+                                on_reject: object | None, bid: float | None = None,
+                                ask: float | None = None) -> None:
+        """Post the entry and hand it to the book; it resolves from later ticks.
+
+        The limit rests at the best bid, not the decision price. `price` is the
+        last trade, which can sit at or above the ask; post-only then cancels on
+        arrival, and that was 4 of production's first 7 misses (#49).
+        """
         from datetime import timedelta
 
         from cryptotrader.maker import RestingEntry
 
         cfg = get_settings().execution
+        limit = bid if bid is not None and bid > 0 else price
         entry = RestingEntry(
-            pair=pair, limit_price=price, quantity=quantity, strategy=strategy,
+            pair=pair, limit_price=limit, quantity=quantity, strategy=strategy,
             mode=mode, band_width=band_width,
             deadline=datetime.now(UTC) + timedelta(seconds=cfg.maker_wait_seconds),
             max_drift_pct=cfg.maker_max_drift_pct,
             on_reject=on_reject,  # type: ignore[arg-type]
+            ask_at_post=ask if ask is not None and ask > 0 else None,
         )
         if mode == "production":
             self._ensure_rest_client()
             entry.txid = await self._rest_client.place_post_only_limit(  # type: ignore[union-attr]
-                pair, Side.BUY.value, quantity, price, cfg.maker_wait_seconds)
+                pair, Side.BUY.value, quantity, limit, cfg.maker_wait_seconds)
         self._maker_book.add(entry)  # type: ignore[union-attr]
 
     async def _locate(self, pair: str, userref: int, trade: Trade,
@@ -188,12 +196,17 @@ class TradeExecutor:
     async def execute(self, signal: Signal, pair: str, price: float,
                       strategy: str = "unknown",
                       band_width: float | None = None,
-                      on_reject: object | None = None) -> Trade | None:
+                      on_reject: object | None = None,
+                      bid: float | None = None,
+                      ask: float | None = None) -> Trade | None:
         """Place the proposed order, or refuse it and record why.
 
         Buys are sized by `budget_usd` when set; sells are sized from the open
         position in the trade log, never from `config.quantity` — that mismatch
         is what once disposed of more than had been bought.
+
+        `bid` and `ask` are the quote the signal fired on. Only a maker entry
+        uses them, to rest at the bid; market orders still act on `price`.
 
         Returns:
         The recorded trade, or None if the order was refused **or** rested
@@ -299,7 +312,7 @@ class TradeExecutor:
         # later ticks and calls `on_reject` if it never fills.
         if self._maker_eligible(side, pair, strategy):
             await self._rest_maker_entry(pair, price, quantity, strategy, mode,
-                                         band_width, on_reject)
+                                         band_width, on_reject, bid=bid, ask=ask)
             return None
 
         trade = Trade(pair=pair, side=side, price=price,

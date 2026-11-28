@@ -132,9 +132,13 @@ def main() -> None:
     parser.add_argument("--back", type=int, default=1,
                         help="Number of periods to report (default: 1)")
     parser.add_argument("--mode", default="test", choices=["test", "production"])
+    parser.add_argument("--db", help="read this database (e.g. daily_check.py "
+                                     "--keep-snapshot) instead of the configured one")
     args = parser.parse_args()
 
     settings = get_settings()
+    if args.db:
+        settings.database.path = args.db
     database.init_db(settings.database.path)
 
     print(f"\n  CryptoTrader — {args.period.capitalize()} Report  |  mode: {args.mode}")

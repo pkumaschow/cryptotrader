@@ -35,6 +35,7 @@ class CryptoTraderApp(App):
         Binding("h", "toggle_panel('health-panel')", "Health", show=False),
         Binding("l", "toggle_panel('trade-log-panel')", "Trade Log", show=False),
         Binding("s", "toggle_panel('stats-panel')", "Stats", show=False),
+        Binding("g", "price_chart", "30-day chart"),
     ]
 
     CSS = """
@@ -117,6 +118,12 @@ class CryptoTraderApp(App):
 
     def action_toggle_tz(self) -> None:
         self.use_utc = not self.use_utc
+
+    def action_price_chart(self) -> None:
+        from cryptotrader.tui.chart_screen import PriceChartScreen
+        settings = get_settings()
+        self.push_screen(PriceChartScreen(settings.database.path,
+                                          list(settings.currencies), settings.mode.active))
 
     def action_toggle_panel(self, panel_id: str) -> None:
         results = self.query(f"#{panel_id}")

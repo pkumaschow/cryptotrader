@@ -16,6 +16,19 @@ Exit code `0` means all clear, `1` means a check failed, `2` means it could not
 run — and that last one alerts too, because a checker that dies quietly is
 worse than none.
 
+For a strategy report rather than assertions, keep the snapshot the check takes
+and point the reporting scripts at it. They use the same P&L matcher as the bot:
+
+```bash
+CRYPTOTRADER_SSH_HOST=user@your-host ./scripts/daily_check.py --keep-snapshot snap.db
+uv run python scripts/report.py --db snap.db --mode production --period monthly --back 3
+uv run python scripts/stats.py  --db snap.db --mode production
+```
+
+This replaces `scripts/analysis-report.sh` (#32). That script stopped working
+when the database became owner-only, and it computed P&L independently: gross of
+fees, with test and production trades mixed together.
+
 | Check | Fails when |
 |---|---|
 | `ledger_non_negative` | The bot has disposed of more than it holds. |
@@ -68,6 +81,40 @@ One limit worth knowing. An over-sell that the exchange *executes* moves both
 sides equally and is invisible to this check — `ledger_non_negative` is what
 catches that. The two are complementary.
 
+## Trading by hand
+
+A trade placed in Kraken's web UI is invisible to the bot. It moves the
+exchange balance but not the trade log, so the reconciliation gap shifts and
+has to be explained. Place discretionary trades through the bot instead, so
+they're recorded like any other (#38):
+
+```bash
+CRYPTOTRADER_SSH_HOST=user@your-host ./scripts/trade.py buy  SOL/USD --usd 50
+CRYPTOTRADER_SSH_HOST=user@your-host ./scripts/trade.py sell SOL/USD --qty 0.5 --dry-run
+```
+
+It quotes the trade and applies the bot's rails (`max_order_usd`, the daily
+loss limit, the balance check), then asks you to type `yes`. Only then does it
+stop the service, place one market order under the bot's instance lock, record
+it and start the service again. Credentials stay on the Pi. The restart is
+deliberate: strategies rebuild their positions from the log, so they see the
+trade at once.
+
+How the trade is recorded:
+
+- A **buy** is recorded as `strategy='manual'`. It counts toward holdings but
+  never becomes a strategy's position, so no strategy will ever sell it.
+- A **sell** takes manual holdings first. If it needs more, it takes a
+  strategy's coin, with a warning, and records that part as the strategy's
+  sell. The strategy's lot closes, and it goes flat, or its next exit sells
+  only what is left.
+- Selling more than the trade log holds is refused. That coin is outside the
+  bot's books. Selling it would trip `ledger_non_negative`.
+- If the price moves more than 1% between your `yes` and placement, the order
+  is not sent.
+
+Market orders only. Post-only limits wait on #49.
+
 ## Reading the trade log
 
 WAL mode, so you can attach while the bot runs:
@@ -80,14 +127,19 @@ SELECT timestamp, pair, side, reason, detail
 FROM rejected_orders ORDER BY timestamp DESC LIMIT 20;
 ```
 
-`pnl` is recorded on the closing leg, FIFO-matched, and is **net of fees** on
-both legs. `fee` holds the USD fee for each leg: the exchange-reported fee on
-a maker fill, otherwise `taker_fee_pct`/`maker_fee_pct` times notional. Rows
-written before fees were tracked have a `NULL` fee and a gross `pnl`;
-`statistics` recomputes them net, charging those legs the 0.80% taker rate. A
-`NULL` pnl on a sell means
-there was no matching buy, which is the honest answer rather than a fabricated
-zero.
+`pnl` is recorded on the closing leg and is **net of fees** on both legs. A
+sell closes its strategy's open buys oldest first (FIFO lots per pair and
+strategy), and only the quantity those lots hold: a pre-2026-08-26 sell sized
+from the static lot earns P&L on what was held, not on the excess (#29). `fee`
+holds the USD fee for each leg: the exchange-reported fee on a maker fill,
+otherwise `taker_fee_pct`/`maker_fee_pct` times notional. Rows written before
+fees were tracked have a `NULL` fee and are charged the 0.80% taker rate.
+
+The stored column is derived, not authoritative: the bot recomputes it from
+the trade log on every start and logs a WARNING listing any row it changed.
+`scripts/backfill_pnl.py --db <snapshot>` shows the same diff for a database
+the bot never starts on. A `NULL` pnl on a sell means there was no matching
+buy, which is the honest answer rather than a fabricated zero.
 
 ## Health endpoint
 

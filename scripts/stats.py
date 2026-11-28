@@ -17,9 +17,13 @@ def main() -> None:
     parser.add_argument("--pair", help="Filter by pair (e.g. BTC/USD)")
     parser.add_argument("--strategy", help="Filter by strategy (e.g. ema, bollinger)")
     parser.add_argument("--mode", default="test", choices=["test", "production"])
+    parser.add_argument("--db", help="read this database (e.g. daily_check.py "
+                                     "--keep-snapshot) instead of the configured one")
     args = parser.parse_args()
 
     settings = get_settings()
+    if args.db:
+        settings.database.path = args.db
     database.init_db(settings.database.path)
 
     strategy_names = [args.strategy] if args.strategy else list(_REGISTRY.keys())

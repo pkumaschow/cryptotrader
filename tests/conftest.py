@@ -71,6 +71,15 @@ def block_exchange_network(monkeypatch, request):
 
     monkeypatch.setattr(KrakenRest, "_post", _refuse)
 
+    # The chart screen's public OHLC fetch (#43) moves no money, but a test that
+    # reaches the network is slow and flaky. Fakes are passed in as `fetch=`.
+    from cryptotrader.tui import price_history
+
+    async def _refuse_ohlc(pairs, since):
+        raise AssertionError("Test attempted a live Kraken OHLC fetch; pass fetch=")
+
+    monkeypatch.setattr(price_history, "fetch_kraken_closes", _refuse_ohlc)
+
 
 @pytest.fixture
 def tmp_db(tmp_path):

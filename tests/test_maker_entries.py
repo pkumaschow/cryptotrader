@@ -203,11 +203,13 @@ def test_disabled_config_leaves_the_market_path_untouched(db, monkeypatch):
     get_settings.cache_clear()
 
 
-def test_production_config_enables_maker_entries():
-    """Guards the rollout: both deployments opt in, so neither silently reverts to taker.
+def test_maker_entries_are_staging_only():
+    """Guards the rollout state: staging trials maker entries, production does not.
 
-    Production opted in 2026-10-30 after the staging trial. Exits stay market
-    orders regardless (see ExecutionConfig).
+    Production opted in 2026-10-30 and back out 2026-11-28 (#31): 3 of its first
+    10 entries filled. #49 prices the limit at the bid and makes paper honour
+    post-only; production returns only after staging's fill rate under that model
+    looks sound and Peter gives the go-ahead. Flip this assertion in that change.
     """
     import tomllib
     from pathlib import Path
@@ -216,7 +218,7 @@ def test_production_config_enables_maker_entries():
     prod = tomllib.loads((root / "config" / "settings.toml").read_text())
     staging = tomllib.loads((root / "config" / "settings-staging.toml").read_text())
 
-    assert prod.get("execution", {}).get("maker_entries") is True
+    assert prod.get("execution", {}).get("maker_entries") is False
     assert staging.get("execution", {}).get("maker_entries") is True
 
 
@@ -396,3 +398,109 @@ def test_exchange_reported_fee_wins_over_the_configured_rate(db, settings):
     book.add(_resting(db))
     filled = asyncio.run(book.reconcile())
     assert filled[0].fee == pytest.approx(0.19987)
+
+
+# --- limit pricing and post-only (#49) -----------------------------------
+
+
+def test_entry_rests_at_the_bid_not_the_last_trade(db, settings):
+    """The last trade can sit at or above the ask; a limit there dies on arrival."""
+    book = MakerBook(db)
+    ex = TradeExecutor(maker_book=book)
+
+    asyncio.run(ex.execute(Signal.BUY, "BTC/USD", 80_010.0, strategy="bollinger",
+                           bid=79_990.0, ask=80_000.0))
+
+    entry = book.resting[("BTC/USD", "bollinger")]
+    assert entry.limit_price == pytest.approx(79_990.0)
+    assert entry.ask_at_post == pytest.approx(80_000.0)
+
+
+def test_entry_without_a_quote_falls_back_to_the_decision_price(db, settings):
+    book = MakerBook(db)
+    ex = TradeExecutor(maker_book=book)
+
+    asyncio.run(ex.execute(Signal.BUY, "BTC/USD", 80_000.0, strategy="bollinger"))
+
+    assert book.resting[("BTC/USD", "bollinger")].limit_price == pytest.approx(80_000.0)
+
+
+def test_paper_refuses_a_post_only_limit_that_would_cross(db, settings):
+    """Kraken cancels a crossing post-only order; paper must count it the same way."""
+    rolled_back = []
+    book = MakerBook(db)
+    book.add(_entry(db, limit_price=80_000.0, ask_at_post=80_000.0,
+                    on_reject=lambda: rolled_back.append(True)))
+
+    assert not book.is_resting("BTC/USD", "bollinger")
+    assert rolled_back == [True]
+    rejects = database.query_rejected_orders(db)
+    assert len(rejects) == 1 and rejects[0].reason is RejectReason.MAKER_NO_FILL
+    assert "would cross" in rejects[0].detail
+    # A later tick at the limit must not turn the refused order into a fill.
+    assert book.on_tick(_tick(79_000.0)) == []
+    assert database.query_trades(db) == []
+
+
+def test_paper_limit_below_the_ask_rests(db, settings):
+    book = MakerBook(db)
+    book.add(_entry(db, limit_price=79_990.0, ask_at_post=80_000.0))
+    assert book.is_resting("BTC/USD", "bollinger")
+
+
+def test_production_leaves_the_cross_check_to_the_exchange(db, settings):
+    """Production records what Kraken did, never what paper predicts it would do."""
+    book = MakerBook(db, rest_client=_FakeExchange({"status": "open"}))
+    book.add(_resting(db, limit_price=80_000.0, ask_at_post=80_000.0))
+    assert book.is_resting("BTC/USD", "bollinger")
+
+
+def test_exchange_cancel_reason_is_recorded(db, settings):
+    ex = _FakeExchange({"status": "canceled", "vol_exec": 0,
+                        "reason": "Post only order"})
+    book = MakerBook(db, rest_client=ex)
+    book.add(_resting(db))
+
+    asyncio.run(book.reconcile())
+
+    detail = database.query_rejected_orders(db)[0].detail
+    assert detail == "exchange reported canceled with nothing executed: Post only order"
+
+
+def test_trader_hands_the_quote_to_the_executor(db, settings):
+    """The fix depends on the tick's bid reaching the executor, so pin the wiring."""
+    from cryptotrader.trader import Trader
+
+    seen = {}
+
+    class _Strategy:
+        name = "bollinger"
+
+        def evaluate(self, tick):
+            return Signal.BUY
+
+        def on_order_rejected(self):
+            pass
+
+        def on_order_filled(self):
+            pass
+
+    async def run():
+        queue: asyncio.Queue = asyncio.Queue()
+        trader = Trader(queue)
+        trader._strategies = {"BTC/USD": [_Strategy()]}
+
+        async def fake_execute(signal, pair, price, strategy, **kw):
+            seen.update(kw, price=price)
+            raise asyncio.CancelledError
+
+        trader._executor.execute = fake_execute
+        await queue.put(PriceTick(pair="BTC/USD", bid=79_990.0, ask=80_000.0,
+                                  last=80_010.0, timestamp=datetime.now(UTC)))
+        with pytest.raises(asyncio.CancelledError):
+            await trader.run()
+
+    asyncio.run(run())
+    assert seen["bid"] == pytest.approx(79_990.0)
+    assert seen["ask"] == pytest.approx(80_000.0)
+    assert seen["price"] == pytest.approx(80_010.0)

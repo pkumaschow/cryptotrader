@@ -7,8 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Discretionary trades through the bot** (#38). `scripts/trade.py buy|sell PAIR
+  --usd|--qty` quotes the trade over SSH, applies the bot's rails (`max_order_usd`,
+  the daily loss limit, the balance check) and asks for `yes`. Then it stops the
+  service, places one market order under the instance lock, records it and restarts
+  the bot. Buys are recorded as `strategy='manual'` and never become a strategy's
+  position. Sells take manual holdings first, then a strategy's coin with a loud
+  warning, recorded as that strategy's sell so its lot closes. Selling more than the
+  trade log holds is refused.
+- **TUI: 30-day price chart** (#43). Press `g` for hourly closes of every pair over the last
+  30 days, from Kraken's public OHLC endpoint and cached for an hour, with trade-log buys
+  (▲) and sells (▼) drawn on top. `a` switches between % change and per-pair absolute
+  panels. If Kraken is unreachable, the chart uses stored candles and says so on screen.
+  It works in monitor mode. The chart is drawn in braille with Rich, so there is no new
+  dependency.
+
+### Changed
+
+- **Production entries are market orders again; maker entries are staging-only** (#31).
+  Production's first 10 maker entries filled 3. Four were cancelled on arrival: the limit
+  sits at the last trade price, so post-only refuses an order that would cross the book.
+  Missed signals then re-entered later at worse prices (ETH +2.4%, against a 0.40% fee
+  saving). Staging keeps trialling maker entries; production returns to them once #49
+  prices the limit at the bid.
+
 ### Fixed
 
+- **Maker entries rest at the best bid, and paper honours post-only** (#49). The limit
+  used to sit at the last trade, which can be at or above the ask, so Kraken cancelled
+  the post-only order on arrival (4 of production's first 7 misses). It now rests at
+  the bid from the tick the signal fired on. Paper records a no-fill (`post-only would
+  cross`) for a limit at or above the ask instead of counting it as resting, so the
+  staging fill rate stops overstating production's. A no-fill Kraken cancelled now
+  records Kraken's `reason` with it.
 - **An order Kraken accepted can no longer vanish from the trade log** (#48). Before this,
   a failed trade-log write after a market order rolled the strategy back and crashed. On
   restart the strategy was flat while the account was long. A failed maker-fill write was
@@ -18,6 +51,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   restart. Market orders carry a `userref`, so when `place_order` raises, the bot asks Kraken
   whether the order exists before treating it as refused. `/health` fails while any pair is
   halted.
+- **Stored and reported P&L now count only what was actually held** (#29). A sell closes
+  its strategy's open buys FIFO, lot by lot, and only up to the quantity they hold. Two
+  pre-2026-08-26 sells were sized from the static lot and carried inflated P&L, and the
+  matcher now closes those correctly, earning P&L only on the quantity held. The same
+  matcher drives `statistics.compute()`, the executor and the stored column. The bot
+  recomputes stored `pnl` from the trade log on every start, which also converts the old
+  gross rows to net, so reported lifetime P&L is lower than before: fees now count.
+
+### Removed
+
+- **`scripts/analysis-report.sh`** (#32). It could not read the database once the
+  database became owner-only. Its P&L was its own FIFO, gross of fees, with test and
+  production trades mixed. Use `daily_check.py --keep-snapshot snap.db`, then
+  `report.py --db snap.db` or `stats.py --db snap.db`; both now accept `--db`. See
+  `docs/manual/operations.md`.
 
 ## [1.3.0] - 2026-11-27
 

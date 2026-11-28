@@ -174,9 +174,10 @@ def insert_candle(path: str, candle: Candle) -> None:
         )
 
 
-def query_candles(path: str, pair: str, timeframe: int, limit: int) -> list[Candle]:
+def query_candles(path: str, pair: str, timeframe: int, limit: int,
+                  read_only: bool = False) -> list[Candle]:
     """Most recent `limit` candles for a pair and timeframe, oldest first."""
-    with _connect(path) as conn:
+    with _connect(path, read_only=read_only) as conn:
         rows = conn.execute(
             "SELECT * FROM candles WHERE pair = ? AND timeframe = ? "
             "ORDER BY timestamp DESC LIMIT ?",
@@ -304,6 +305,13 @@ def query_deposits(
         )
         for row in rows
     ]
+
+
+def update_trade_pnl(path: str, rows: list[tuple[int | None, float | None]]) -> None:
+    """Overwrite stored `pnl` on the given trade ids, in one transaction."""
+    with _connect(path) as conn:
+        conn.executemany("UPDATE trades SET pnl = ? WHERE id = ?",
+                         [(pnl, tid) for tid, pnl in rows if tid is not None])
 
 
 def has_txid(path: str, txid: str) -> bool:

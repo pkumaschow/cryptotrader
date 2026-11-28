@@ -141,6 +141,15 @@ async def _run_monitor(hidden_panels: set[str]) -> None:
 async def _run(tui: bool, hidden_panels: set[str]) -> None:
     settings = get_settings()
     database.init_db(settings.database.path)
+    # Stored pnl is derived from the trade log; keep it in line with the one
+    # FIFO convention so every reader sees the same numbers (#29).
+    from cryptotrader.statistics import recompute_recorded_pnl
+    repaired = recompute_recorded_pnl(settings.database.path)
+    if repaired:
+        shown = ", ".join(f"id={t.id} {t.pnl}->{None if p is None else round(p, 2)}"
+                          for t, p in repaired[:20])
+        logger.warning("Recomputed stored pnl on %d sell(s) to match the trade log: %s",
+                       len(repaired), shown)
 
     pairs = list(settings.currencies.keys())
     logger.debug("Starting CryptoTrader | mode=%s | pairs=%s", settings.mode.active, pairs)

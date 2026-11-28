@@ -123,7 +123,8 @@ class Trader:
                         trade = await self._executor.execute(
                             signal, tick.pair, tick.last, strategy.name,
                             band_width=band_width,
-                            on_reject=strategy.on_order_rejected)
+                            on_reject=strategy.on_order_rejected,
+                            bid=tick.bid, ask=tick.ask)
                     except Exception:
                         # A hard-cap breach still aborts the loop as before — but
                         # no longer leaves a phantom position behind for whoever

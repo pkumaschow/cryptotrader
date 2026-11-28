@@ -9,6 +9,12 @@ P&L is FIFO-matched on the closing leg and **net of fees** on both legs, so
 the daily loss limit sees what a round trip actually cost (#41). Rows recorded
 before fees were tracked carry no fee and are charged at the historic taker
 rate: every trade before maker entries was a market order.
+
+A sell closes only the quantity its open lots hold (#29). Before 2026-08-26 sells
+were sized from the static config lot, not the position, so some disposed of
+coin the trade log never bought. That excess earns no P&L here, and the stored
+`pnl` column is recomputed from the log on every bot start
+(`recompute_recorded_pnl`), so it always follows this convention.
 """
 
 from __future__ import annotations
@@ -32,16 +38,70 @@ def leg_fee(trade: Trade) -> float:
     return trade.price * trade.quantity * HISTORIC_TAKER_FEE_PCT / 100
 
 
-def net_round_trip_pnl(buy: Trade, sell_price: float, sell_quantity: float,
-                       sell_fee: float) -> float:
-    """P&L of closing `sell_quantity` against `buy`, after both legs' fees.
+#: Quantities are rounded to 8 dp, so smaller remainders are dust, not a lot.
+_QTY_EPS = 1e-8
 
-    The entry fee is charged in proportion to the quantity closed, so a partial
-    close does not bear the whole entry fee.
+
+def _close(lots: list[list], sell_price: float, sell_quantity: float,
+           sell_fee: float) -> float | None:
+    """Close a sell FIFO against open `lots` ([buy, qty_left], oldest first; mutated).
+
+    Each lot closed bears its share of its own entry fee. Quantity beyond what
+    the lots hold is not matched, and its share of the sell fee is left out with
+    it. None when no lot was open.
     """
-    share = min(1.0, sell_quantity / buy.quantity) if buy.quantity > 0 else 1.0
-    gross = (sell_price - buy.price) * sell_quantity
-    return gross - leg_fee(buy) * share - sell_fee
+    if not lots or sell_quantity <= 0:
+        return None
+    remaining, closed, pnl = sell_quantity, 0.0, 0.0
+    while lots and remaining > _QTY_EPS:
+        buy, left = lots[0]
+        q = min(left, remaining)
+        share = q / buy.quantity if buy.quantity > 0 else 1.0
+        pnl += (sell_price - buy.price) * q - leg_fee(buy) * share
+        closed += q
+        remaining -= q
+        if left - q <= _QTY_EPS:
+            lots.pop(0)
+        else:
+            lots[0][1] = left - q
+    return pnl - sell_fee * (closed / sell_quantity)
+
+
+def realized(trades: list[Trade]) -> list[tuple[Trade, float | None]]:
+    """Each sell in `trades` (oldest first) with its realized P&L, None if unbacked.
+
+    Lots are kept per (pair, strategy): test mode runs every strategy on every
+    pair, and the executor sizes and prices a sell within its own strategy.
+    """
+    lots: dict[tuple[str, str], list[list]] = {}
+    out: list[tuple[Trade, float | None]] = []
+    for t in trades:
+        key = (t.pair, t.strategy)
+        if t.side == Side.BUY:
+            lots.setdefault(key, []).append([t, t.quantity])
+        else:
+            out.append((t, _close(lots.get(key, []), t.price, t.quantity, leg_fee(t))))
+    return out
+
+
+def recompute_recorded_pnl(db_path: str, apply: bool = True,
+                           tolerance: float = 0.005) -> list[tuple[Trade, float | None]]:
+    """Bring every stored sell `pnl` in line with `realized()`, all modes.
+
+    Returns the sells whose stored value differed (before any write), each with
+    its recomputed P&L. Idempotent: a log already in line is left untouched.
+    """
+    changed: list[tuple[Trade, float | None]] = []
+    for mode in {t.mode for t in database.query_trades(db_path)}:
+        for sell, pnl in realized(database.query_trades(db_path, mode=mode)):
+            old = sell.pnl
+            same = (old is None and pnl is None) or (
+                old is not None and pnl is not None and abs(old - pnl) <= tolerance)
+            if not same:
+                changed.append((sell, pnl))
+    if apply and changed:
+        database.update_trade_pnl(db_path, [(t.id, p) for t, p in changed])
+    return changed
 
 
 def compute(pair: str | None = None, mode: str = "test",
@@ -71,20 +131,11 @@ def compute(pair: str | None = None, mode: str = "test",
                            avg_gain=0.0, avg_loss=0.0, pair=pair, strategy=strategy)
     gains: list[float] = []
     losses: list[float] = []
-    open_buys: dict[str, list[Trade]] = {}
-    buys = 0
-    sells = 0
-    for trade in trades:
-        p = trade.pair
-        if trade.side == Side.BUY:
-            buys += 1
-            open_buys.setdefault(p, []).append(trade)
-        elif trade.side == Side.SELL:
-            sells += 1
-            if open_buys.get(p):
-                buy = open_buys[p].pop(0)
-                pnl = net_round_trip_pnl(buy, trade.price, trade.quantity, leg_fee(trade))
-                (gains if pnl >= 0 else losses).append(pnl)
+    buys = sum(1 for t in trades if t.side == Side.BUY)
+    sells = len(trades) - buys
+    for _sell, pnl in realized(trades):
+        if pnl is not None:
+            (gains if pnl >= 0 else losses).append(pnl)
     completed = len(gains) + len(losses)
     win_rate = (len(gains) / completed * 100) if completed > 0 else 0.0
     return StatsResult(
@@ -115,17 +166,15 @@ def realized_pnl_for_sell(
     """
     path = db_path if db_path is not None else get_settings().database.path
     prior = database.query_trades(path, pair=pair, mode=mode, strategy=strategy)
-    open_buys: list[Trade] = []
+    lots: list[list] = []
     for t in prior:
         if t.side == Side.BUY:
-            open_buys.append(t)
-        elif t.side == Side.SELL and open_buys:
-            open_buys.pop(0)
-    if not open_buys:
-        return None
+            lots.append([t, t.quantity])
+        else:
+            _close(lots, t.price, t.quantity, leg_fee(t))
     if sell_fee is None:
         sell_fee = sell_price * sell_quantity * HISTORIC_TAKER_FEE_PCT / 100
-    return net_round_trip_pnl(open_buys[0], sell_price, sell_quantity, sell_fee)
+    return _close(lots, sell_price, sell_quantity, sell_fee)
 
 
 def open_position_quantity(

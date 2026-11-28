@@ -180,6 +180,24 @@ Each panel can be toggled on/off at runtime. Hidden panels retain their state an
 
 Toggling a panel that doesn't exist in the current mode (e.g. `b` in test mode) has no effect. Panel toggles are not shown in the footer — use `--hide-*` flags to set the initial state at startup.
 
+### 30-day price chart (`g`)
+
+`g` opens a full-screen chart of the last 30 days of hourly closes for every
+configured pair, with the trade log's buys (▲ green) and sells (▼ red) drawn
+over the line. It works in monitor mode.
+
+| Key | Action |
+|-----|--------|
+| `a` | Switch between % change (all pairs on one axis) and absolute prices (one panel per pair) |
+| `r` | Refetch, bypassing the one-hour cache |
+| `esc` / `g` / `q` | Back to the dashboard |
+
+Prices come from Kraken's public OHLC endpoint, which needs no API key. One
+request per pair returns 720 hourly candles, which is exactly 30 days. Results
+are cached for an hour. If Kraken can't be reached, the chart falls back to the
+candles the bot stored, and a ⚠ line under the status says so: stored candles
+have gaps wherever the bot was not running.
+
 ---
 
 ## Status Bar

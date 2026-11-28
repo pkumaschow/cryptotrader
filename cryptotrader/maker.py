@@ -47,6 +47,9 @@ class RestingEntry:
     max_drift_pct: float
     band_width: float | None = None
     on_reject: Callable[[], None] | None = None
+    #: Best ask when the order was posted. Paper uses it to reject a post-only
+    #: limit that would cross, which is what Kraken does to a live one (#49).
+    ask_at_post: float | None = None
     placed_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     txid: str | None = None
 
@@ -110,6 +113,15 @@ class MakerBook:
                            entry.pair, entry.strategy)
             if entry.on_reject is not None:
                 entry.on_reject()
+            return
+        if (self._rest is None and entry.ask_at_post is not None
+                and entry.limit_price >= entry.ask_at_post):
+            # Paper only: production learns this from the exchange. Counting it
+            # as resting is what let staging report ~3x production's fill rate.
+            self._no_fill(entry,
+                          f"post-only would cross: limit {entry.limit_price:.2f} "
+                          f">= ask {entry.ask_at_post:.2f}",
+                          datetime.now(UTC))
             return
         self._resting[key] = entry
         logger.info("Maker entry resting: %s %.8f @ %.2f until %s (drift cap %.2f%%)",
@@ -251,8 +263,11 @@ class MakerBook:
                     filled.append(self._fill(entry, avg_price, now, quantity=vol_exec,
                                              fee=exch_fee))
                 else:
-                    self._no_fill(entry, f"exchange reported {status} with nothing executed",
-                                  now)
+                    # Kraken's `reason` says why (e.g. a post-only order that
+                    # would have crossed), turning an inferred cause into a record.
+                    reason = str(record.get("reason") or "").strip()
+                    detail = f"exchange reported {status} with nothing executed"
+                    self._no_fill(entry, f"{detail}: {reason}" if reason else detail, now)
             elif now >= entry.deadline:
                 # expiretm should have cancelled it; cancel explicitly so a
                 # clock skew or a missed expiry cannot leave it working.

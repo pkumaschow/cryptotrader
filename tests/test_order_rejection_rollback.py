@@ -61,7 +61,7 @@ class _Executor:
         self.calls = 0
 
     async def execute(self, signal, pair, price, strategy, band_width=None,
-                      on_reject=None):
+                      on_reject=None, bid=None, ask=None):
         self.calls += 1
         if self._raises:
             raise RuntimeError("exceeds max_order_usd")

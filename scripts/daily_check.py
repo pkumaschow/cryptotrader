@@ -31,6 +31,7 @@ Usage:
     ./scripts/daily_check.py                      # SSH to the Pi and check
     ./scripts/daily_check.py --db snapshot.db     # check a local snapshot
     ./scripts/daily_check.py --json out.json      # also write machine-readable
+    ./scripts/daily_check.py --keep-snapshot s.db # keep the snapshot for report.py --db
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -376,7 +378,7 @@ def check_ledger_vs_exchange(db: Path, baseline_path: str) -> Check:
 
     try:
         state = fetch_exchange_state()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — any failure is a failed check, reported
         return Check("ledger_matches_exchange", False,
                      f"could not read the exchange — {type(exc).__name__}: {exc}",
                      severity="warn")
@@ -546,6 +548,9 @@ def main() -> int:
     ap.add_argument("--db", help="analyse a local snapshot instead of SSHing to the Pi")
     ap.add_argument("--window-hours", type=int, default=24)
     ap.add_argument("--json", help="also write the report as JSON here")
+    ap.add_argument("--keep-snapshot", metavar="PATH",
+                    help="also save the WAL-safe production snapshot here, for "
+                         "scripts/report.py or stats.py --db")
     ap.add_argument("--baseline", default=BASELINE_PATH,
                     help="recorded exchange-vs-ledger divergence to check drift against")
     args = ap.parse_args()
@@ -558,9 +563,11 @@ def main() -> int:
             tmp = tempfile.TemporaryDirectory()
             db = Path(tmp.name) / "snap.db"
             fetch_snapshot(db)
+            if args.keep_snapshot:
+                shutil.copyfile(db, args.keep_snapshot)
             cfg, remote = load_live_config(), True
         rep = build_report(db, cfg, args.window_hours, remote, args.baseline)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — report every failure; never die silently
         # A checker that dies silently is worse than no checker.
         print(f"CryptoTrader daily check — COULD NOT RUN\n\n  {type(exc).__name__}: {exc}",
               file=sys.stderr)
