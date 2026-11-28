@@ -113,7 +113,7 @@ How the trade is recorded:
 - If the price moves more than 1% between your `yes` and placement, the order
   is not sent.
 
-Market orders only. Post-only limits wait on #49.
+Market orders only. Manual trades do not use the bot's post-only maker path.
 
 ## Reading the trade log
 

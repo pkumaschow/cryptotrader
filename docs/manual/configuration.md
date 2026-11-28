@@ -72,17 +72,31 @@ Opt-in, off by default.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `maker_entries` | `false` | Rest a post-only limit for entries instead of crossing the spread. Halves the fee on any leg that fills — 0.40% maker against 0.80% taker. |
+| `maker_entries` | `false` | Rest a post-only limit at the best bid for entries instead of crossing the spread. Halves the fee on any leg that fills — 0.40% maker against 0.80% taker. |
 | `maker_wait_seconds` | `300` | How long the order rests before being cancelled and the signal skipped. |
-| `maker_max_drift_pct` | `0.5` | Cancel early if price runs this far from the decision price. |
+| `maker_max_drift_pct` | `0.5` | Cancel early if price runs this far above the limit. |
 
 Entries only. Exits stay market orders on purpose: an unfilled buy costs an
 opportunity, but an unfilled *sell* means holding a position the strategy
 decided to close — which is how a stop-loss turns back into bag-holding.
 
-This currently refuses to run in production, because fill resolution is
-tick-based and cannot confirm that a real resting order filled. Use it in test
-mode to measure how often your entries would fill before trusting it.
+The limit rests at the best bid from the tick the signal fired on, not at the
+last trade. The last trade can sit at or above the ask, and Kraken cancels a
+post-only order that would cross the book.
+
+How a fill is decided depends on the mode:
+
+- **Production** asks Kraken (`QueryOrders`) what happened to each order and
+  records only the volume that executed. When Kraken cancels an order, its
+  stated reason goes into the no-fill record.
+- **Test mode** never touches the exchange. A limit at or above the ask when
+  posted is recorded as a no-fill (`post-only would cross`), as Kraken would.
+  Otherwise the entry fills when a later trade reaches the limit. That ignores
+  queue position, so paper fill rates stay a little optimistic.
+
+Every no-fill is a `maker_no_fill` row in `rejected_orders`, and the strategy
+goes flat again. The shipped production config keeps this off until staging
+shows a sound fill rate under the bid-priced limit.
 
 ## `[database]` and `[websocket]`
 
