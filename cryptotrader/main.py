@@ -213,6 +213,7 @@ def main() -> None:
     parser.add_argument("--hide-weekly", action="store_true", help="Hide weekly summary panel")
     parser.add_argument("--hide-balance", action="store_true", help="Hide balance panel")
     parser.add_argument("--hide-health", action="store_true", help="Hide health panel")
+    parser.add_argument("--hide-positions", action="store_true", help="Hide open positions panel")
     parser.add_argument("--hide-trades", action="store_true", help="Hide trade log panel")
     parser.add_argument("--hide-stats", action="store_true", help="Hide stats panel")
     args = parser.parse_args()
@@ -232,6 +233,8 @@ def main() -> None:
         hidden_panels.add("balance-panel")
     if args.hide_health:
         hidden_panels.add("health-panel")
+    if args.hide_positions:
+        hidden_panels.add("positions-panel")
     if args.hide_trades:
         hidden_panels.add("trade-log-panel")
     if args.hide_stats:

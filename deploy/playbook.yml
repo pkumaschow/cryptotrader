@@ -25,6 +25,35 @@
         create_home: false
       become: true
 
+    # Raspberry Pi OS (raspberrypi-sys-mods) ships Storage=volatile to spare SD
+    # cards, which keeps the journal in RAM: every reboot erased the bot's logs
+    # from 2026-04-21 on (#34). This host boots from an SSD, so persist them.
+    # Sorts after 40-rpi-volatile-storage.conf, so it wins.
+    - name: Ensure journald drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/journald.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+      tags: [journald]
+
+    - name: Keep the journal on disk
+      ansible.builtin.copy:
+        dest: /etc/systemd/journald.conf.d/50-persistent.conf
+        content: |
+          [Journal]
+          Storage=persistent
+          SystemMaxUse=2G
+          MaxRetentionSec=1year
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+      notify: Restart journald and flush
+      tags: [journald]
+
     - name: Create deploy directory
       ansible.builtin.file:
         path: "{{ deploy_path }}"
@@ -142,6 +171,12 @@
     - name: Reload systemd
       ansible.builtin.systemd:
         daemon_reload: true
+      become: true
+
+    # Restart picks up the new Storage=; flush then moves what is still in
+    # /run onto disk, so the current boot's logs survive the change.
+    - name: Restart journald and flush
+      ansible.builtin.shell: systemctl restart systemd-journald && journalctl --flush
       become: true
 
   post_tasks:

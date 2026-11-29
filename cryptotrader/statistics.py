@@ -73,6 +73,21 @@ def realized(trades: list[Trade]) -> list[tuple[Trade, float | None]]:
     Lots are kept per (pair, strategy): test mode runs every strategy on every
     pair, and the executor sizes and prices a sell within its own strategy.
     """
+    return _replay(trades)[0]
+
+
+def open_lots(trades: list[Trade]) -> dict[tuple[str, str], list[list]]:
+    """Lots still open after `trades` (oldest first), keyed by (pair, strategy).
+
+    Each lot is [buy, qty_left], oldest first: the same matching `realized()`
+    uses, so unrealised P&L on these lots and realized P&L on their eventual
+    sells add up. Fully closed keys are dropped.
+    """
+    return {k: v for k, v in _replay(trades)[1].items() if v}
+
+
+def _replay(trades: list[Trade]) -> tuple[list[tuple[Trade, float | None]],
+                                           dict[tuple[str, str], list[list]]]:
     lots: dict[tuple[str, str], list[list]] = {}
     out: list[tuple[Trade, float | None]] = []
     for t in trades:
@@ -81,7 +96,7 @@ def realized(trades: list[Trade]) -> list[tuple[Trade, float | None]]:
             lots.setdefault(key, []).append([t, t.quantity])
         else:
             out.append((t, _close(lots.get(key, []), t.price, t.quantity, leg_fee(t))))
-    return out
+    return out, lots
 
 
 def recompute_recorded_pnl(db_path: str, apply: bool = True,

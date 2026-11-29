@@ -134,6 +134,7 @@ The optional terminal UI provides a live view of the running bot:
 - **Past 7 Days** — buy/sell counts per pair refreshed every 30s
 - **Account Balance** — live Kraken balance (production mode only)
 - **Service Health** — database and Kraken API connectivity, uptime, deploy timestamp
+- **Open Positions** — what is held now, with unrealised P&L net of fees and distance to the stop
 - **Trade Log** — scrolling history of trades and deposits, interleaved chronologically
 - **Test Statistics** — per-strategy P&L and win rate (test mode only)
 

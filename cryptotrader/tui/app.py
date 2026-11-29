@@ -18,6 +18,7 @@ from cryptotrader.config import get_settings
 from cryptotrader.models import LogItem, PriceTick
 from cryptotrader.tui.balance_panel import BalancePanel
 from cryptotrader.tui.health_panel import HealthPanel
+from cryptotrader.tui.positions_panel import PositionsPanel
 from cryptotrader.tui.price_panel import PricePanel
 from cryptotrader.tui.stats_panel import StatsPanel
 from cryptotrader.tui.trade_log_panel import TradeLogPanel
@@ -33,6 +34,7 @@ class CryptoTraderApp(App):
         Binding("w", "toggle_panel('weekly-summary-panel')", "Weekly", show=False),
         Binding("b", "toggle_panel('balance-panel')", "Balance", show=False),
         Binding("h", "toggle_panel('health-panel')", "Health", show=False),
+        Binding("o", "toggle_panel('positions-panel')", "Positions", show=False),
         Binding("l", "toggle_panel('trade-log-panel')", "Trade Log", show=False),
         Binding("s", "toggle_panel('stats-panel')", "Stats", show=False),
         Binding("g", "price_chart", "30-day chart"),
@@ -54,6 +56,9 @@ class CryptoTraderApp(App):
     }
     #health-panel {
         width: 1fr;
+    }
+    #positions-panel {
+        height: auto;
     }
     #bottom-row {
         height: 1fr;
@@ -98,6 +103,7 @@ class CryptoTraderApp(App):
             if settings.mode.active == "production":
                 yield BalancePanel(id="balance-panel")
             yield HealthPanel(id="health-panel")
+        yield PositionsPanel(id="positions-panel")
         with Horizontal(id="bottom-row"):
             yield TradeLogPanel(id="trade-log-panel")
             if settings.mode.active == "test":
@@ -145,12 +151,17 @@ class CryptoTraderApp(App):
 
     async def _consume_prices(self) -> None:
         panel = self.query_one("#price-panel", PricePanel)
+        positions = self.query_one("#positions-panel", PositionsPanel)
         while True:
             tick = await self._price_queue.get()
             panel.update_tick(tick)
+            positions.update_tick(tick)
 
     async def _consume_trades(self) -> None:
         panel = self.query_one("#trade-log-panel", TradeLogPanel)
+        positions = self.query_one("#positions-panel", PositionsPanel)
         while True:
             trade = await self._trade_queue.get()
             panel.append_trade(trade)
+            # A fill opens or closes a position: re-read the lots now, not in 10 s.
+            self.run_worker(positions.refresh_positions(), exclusive=False)

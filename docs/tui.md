@@ -28,10 +28,39 @@ python -m cryptotrader.main --tui
 # 2026-04-06 09:00:00 INFO __main__ — Service already running — starting in monitor mode (read-only)
 ```
 
+### On the Pi
+
+Copy the whole line. It is **one command**, not two:
+
+```bash
+# Production
+cd /opt/cryptotrader && sudo -u cryptotrader venv/bin/python -m cryptotrader.main --monitor-only --tui
+
+# Staging
+cd /opt/cryptotrader-staging && sudo -u cryptotrader venv/bin/python -m cryptotrader.main --monitor-only --tui
+```
+
+Each part is needed:
+
+| Part | Why |
+|------|-----|
+| `cd /opt/cryptotrader` | The bot finds `.env`, `config/` and the database relative to this directory. |
+| `sudo -u cryptotrader` | Runs **the rest of the line** as the `cryptotrader` user, who owns `.env` and the database (both mode `0600`). Sudo asks for your password. |
+| `venv/bin/python` | The deploy's virtualenv, which holds the bot's dependencies. |
+| `--monitor-only --tui` | Read-only TUI. Never takes the trading lock from the running service. |
+
+Three mistakes, and the error each gives:
+
+| You typed | Error | Fix |
+|-----------|-------|-----|
+| `python -m cryptotrader.main …` | `ModuleNotFoundError: No module named 'pydantic'` | Plain `python` is the system interpreter. Use `venv/bin/python`. |
+| `venv/bin/python -m cryptotrader.main …` | `PermissionError: [Errno 13] Permission denied: '.env'` | Your login user can't read `.env`. Put `sudo -u cryptotrader` in front. |
+| `sudo -u cryptotrader` on its own | `usage: sudo -h \| -K \| -k \| -V …` | Sudo needs the command after the user name, on the same line. |
+
 If running over SSH, use `tmux` or `screen` to keep the session alive:
 ```bash
 tmux new -s trader
-python -m cryptotrader.main --tui
+cd /opt/cryptotrader && sudo -u cryptotrader venv/bin/python -m cryptotrader.main --monitor-only --tui
 # detach: Ctrl-B D  |  reattach: tmux attach -t trader
 ```
 
@@ -59,6 +88,7 @@ python -m cryptotrader.main --tui --hide-weekly --hide-stats
 | `--hide-weekly` | Past 7 Days |
 | `--hide-balance` | Account Balance |
 | `--hide-health` | Service Health |
+| `--hide-positions` | Open Positions |
 | `--hide-trades` | Trade Log |
 | `--hide-stats` | Test Statistics |
 
@@ -121,6 +151,22 @@ Trade count summary for the last 7 days, refreshed every 30 seconds. Shows buys 
 
 Live Kraken account balance, refreshed every 30 seconds. Dust amounts below display thresholds are hidden.
 
+### Open Positions
+
+What the trade log says is held right now, one row per pair and strategy, or
+`flat` when nothing is. Lots come from the same FIFO matcher as realized P&L, so
+a row's unrealised figure is what the sell would record if it filled at the
+current bid: net of the lots' entry fees and a taker exit fee. Prices re-mark on
+every tick; the lots are re-read every 10 seconds and on each new trade.
+
+Columns: `Pair` · `Strategy` · `Qty` · `Entry` (average of open lots) · `Held`
+(since the oldest open lot) · `Bid` · `Unreal P&L` · `Stop`
+
+`Stop` is the strategy's stop-loss price, measured from its latest open entry
+as the strategy itself does, with the bid's distance above it. It turns red
+inside 2%, and goes negative once the bid is through it: the bollinger stop acts
+on the hourly close unless `stop_on_tick` is set. Manual buys show no stop.
+
 ### Trade Log
 
 Scrolling log of trades and deposits, capped at 500 entries. Shows history from the database on startup, then appends live trades as they fire. Deposits (recorded via `cryptotrader-deposit`) are interleaved chronologically.
@@ -175,6 +221,7 @@ Each panel can be toggled on/off at runtime. Hidden panels retain their state an
 | `w` | Past 7 Days |
 | `b` | Account Balance |
 | `h` | Service Health |
+| `o` | Open Positions |
 | `l` | Trade Log |
 | `s` | Test Statistics |
 
@@ -215,10 +262,11 @@ Shows the active timezone and the build timestamp of the installed package.
 ### Full mode
 
 ```
-Kraken WS ──► price_queue ──► Trader ──► tui_price_queue ──► PricePanel
+Kraken WS ──► price_queue ──► Trader ──► tui_price_queue ──► PricePanel, PositionsPanel (marks)
                                     └──► trade_queue ─────► TradeLogPanel (live)
 SQLite (WAL) ◄──────────────────────────────────────────── TradeLogPanel (history)
              ◄──────────────────────────────────────────── WeeklySummaryPanel (30s)
+             ◄──────────────────────────────────────────── PositionsPanel (lots: 10s + on each trade)
              ◄──────────────────────────────────────────── StatsPanel (5s, test only)
 Kraken REST ◄───────────────────────────────────────────── BalancePanel (30s, prod)
 ```
@@ -226,10 +274,11 @@ Kraken REST ◄─────────────────────�
 ### Monitor mode
 
 ```
-Kraken WS ──► price_queue ──────────────────────────────── PricePanel
+Kraken WS ──► price_queue ──────────────────────────────── PricePanel, PositionsPanel (marks)
 DB poller (every 3s) ──► trade_queue ───────────────────── TradeLogPanel (live)
 SQLite (WAL) ◄──────────────────────────────────────────── TradeLogPanel (history)
              ◄──────────────────────────────────────────── WeeklySummaryPanel (30s)
+             ◄──────────────────────────────────────────── PositionsPanel (lots: 10s + on each trade)
              ◄──────────────────────────────────────────── StatsPanel (5s, test only)
 Kraken REST ◄───────────────────────────────────────────── BalancePanel (30s, prod)
 ```

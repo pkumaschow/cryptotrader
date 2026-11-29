@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Open Positions panel in the TUI** (#44). One row per held pair and
+  strategy: quantity, average entry, time held, bid, unrealised P&L net of the
+  entry fees and a taker exit fee, and the stop-loss price with the bid's
+  distance to it. Re-marked on every tick in full and monitor mode. Toggle with
+  `o`, hide at start with `--hide-positions`. `statistics.open_lots()` exposes
+  the FIFO lots the realized P&L already uses, so the two always agree.
+
 - **Discretionary trades through the bot** (#38). `scripts/trade.py buy|sell PAIR
   --usd|--qty` quotes the trade over SSH, applies the bot's rails (`max_order_usd`,
   the daily loss limit, the balance check) and asks for `yes`. Then it stops the
@@ -35,6 +42,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The backtest replays what the live strategy could see** (#52).
+  `scripts/backtest.py --validate` had stopped matching production. The 4h
+  trend filter read candles by start time, so a decision could see a candle
+  still in progress (a look-ahead); it now waits for completion and uses the
+  60-candle EMA window `restore()` loads. The replay switches from the flat to
+  the percentage exit gate on the day production did, replays refused entries
+  from `rejected_orders`, and allows for maker fill delay. `--since` no longer
+  crashes on a date without a timezone. New variants: fixed 5%/7% stops, an
+  ATR stop, and daily-trend entry gates. Restart-dependent trend readings in the
+  live bot are #53.
+
+- **The bot's logs survive a reboot again** (#34). Raspberry Pi OS ships
+  `Storage=volatile` for journald to spare SD cards, so since 2026-04-21 the journal
+  lived in RAM and every reboot erased it; that was the four-month hole. The playbook
+  now installs `/etc/systemd/journald.conf.d/50-persistent.conf` (`Storage=persistent`,
+  `SystemMaxUse=2G`, `MaxRetentionSec=1year`), then restarts journald and flushes the
+  current boot's logs to disk. Apply it alone with `ansible-playbook --tags journald`.
 - **Maker entries rest at the best bid, and paper honours post-only** (#49). The limit
   used to sit at the last trade, which can be at or above the ask, so Kraken cancelled
   the post-only order on arrival (4 of production's first 7 misses). It now rests at

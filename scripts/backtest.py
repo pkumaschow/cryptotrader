@@ -24,7 +24,7 @@ import argparse
 import sqlite3
 import sys
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -43,14 +43,18 @@ MAKER_PCT = 0.40
 FEE_GATE_USD = 0.60
 
 
-def _clears_fees(p: Params, close: float, entry: float, qty: float) -> bool:
+def _clears_fees(p: Params, ts: datetime, close: float, entry: float, qty: float) -> bool:
     """Would exiting at `close` get past the live exit gate?
 
     The current gate compares the move with both legs' percentage fee, in which
     position size cancels out (#25). The legacy gate compared profit on `qty`
-    with a flat dollar figure, which was only right at one position size.
+    with a flat dollar figure, which was only right at one position size. It
+    applies before `flat_gate_until` when that is set, so a replay can switch
+    rules on the day production did.
     """
-    if p.legacy_flat_gate_usd is not None:
+    flat = p.legacy_flat_gate_usd is not None and (
+        p.flat_gate_until is None or ts < p.flat_gate_until)
+    if flat:
         return (close - entry) * qty >= p.legacy_flat_gate_usd * 2
     return close - entry >= (close + entry) * p.fee_pct / 100
 
@@ -72,6 +76,8 @@ class Params:
     # Replay the flat-dollar gate production ran until #25 instead. None = the
     # current percentage gate.
     legacy_flat_gate_usd: float | None = None
+    # Candle time from which the percentage gate replaced the flat one.
+    flat_gate_until: datetime | None = None
 
     # --- swappable rules -------------------------------------------------
     # exit_mode: "mid_band"  = sell when close < middle band (live behaviour)
@@ -90,6 +96,18 @@ class Params:
     fee_gate: bool = True
     # Refuse a re-entry within this many hours of an exit. 0 = live behaviour.
     cooldown_hours: int = 0
+    # stop_mode: "pct" = exit at stop_loss_pct below entry (live behaviour)
+    #            "atr" = exit at atr_mult x the hourly ATR below entry, fixed at
+    #                    entry; falls back to stop_loss_pct while ATR is warming
+    stop_mode: str = "pct"
+    atr_mult: float = 0.0
+    atr_period: int = 14
+    # daily_gate: "" = off (live behaviour)
+    #             "ema_rising" = enter only while the daily EMA is rising
+    #             "above_ema"  = enter only while the last daily close is above it
+    # Daily candles are built from the hourly closes, UTC days, completed only.
+    daily_gate: str = ""
+    daily_period: int = 20
 
 
 @dataclass
@@ -151,21 +169,95 @@ def load_candles(db: str, pair: str, tf: int) -> list[tuple[datetime, float]]:
     return [(datetime.fromisoformat(ts), close) for ts, close in rows]
 
 
-def trend_series(c240: list[tuple[datetime, float]], period: int) -> list[tuple[datetime, bool]]:
-    """(timestamp, is_rising) for each 4h candle, using only prior closes."""
+def load_high_low(db: str, pair: str, tf: int) -> dict[datetime, tuple[float, float]]:
+    """(high, low) per candle start, for the ATR stop."""
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT timestamp, high, low FROM candles WHERE pair=? AND timeframe=?",
+            (pair, tf),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {datetime.fromisoformat(ts): (hi, lo) for ts, hi, lo in rows}
+
+
+def _true_range_atr(c60: list[tuple[datetime, float]], hl: dict[datetime, tuple[float, float]],
+                    i: int, period: int) -> float | None:
+    """Mean true range of the `period` hourly candles ending at index i."""
+    if i < period:
+        return None
+    trs: list[float] = []
+    for j in range(i - period + 1, i + 1):
+        ts, close = c60[j]
+        prev_close = c60[j - 1][1]
+        hi, lo = hl.get(ts, (close, close))
+        trs.append(max(hi - lo, abs(hi - prev_close), abs(lo - prev_close)))
+    return sum(trs) / len(trs)
+
+
+def daily_series(c60: list[tuple[datetime, float]], period: int,
+                 mode: str) -> list[tuple[datetime, bool]]:
+    """(completed_at, allows_entry) per UTC day, built from hourly closes.
+
+    A day's close is its last hourly close and is usable from the following
+    midnight. The EMA runs over every completed day, so it is converged.
+    """
+    days: list[tuple[datetime, float]] = []
+    for ts, close in c60:
+        day = ts.replace(hour=0, minute=0, second=0, microsecond=0)
+        if days and days[-1][0] == day:
+            days[-1] = (day, close)
+        else:
+            days.append((day, close))
+    out: list[tuple[datetime, bool]] = []
+    closes: list[float] = []
+    for day, close in days[:-1]:  # the last day may still be open
+        closes.append(close)
+        e = ema(closes, period)
+        if len(e) < 2:
+            ok = False
+        elif mode == "ema_rising":
+            ok = e[-1] > e[-2]
+        elif mode == "above_ema":
+            ok = close > e[-1]
+        else:
+            raise ValueError(f"unknown daily_gate {mode!r}")
+        out.append((day + timedelta(days=1), ok))
+    return out
+
+
+def trend_series(c240: list[tuple[datetime, float]], period: int,
+                 tf_minutes: int = 240) -> list[tuple[datetime, bool]]:
+    """(completed_at, is_rising) for each higher-timeframe candle.
+
+    Keyed by when the candle *completes* (its start plus the timeframe), since
+    that is the first moment the live strategy can see it. The EMA runs over the
+    last `period + 10` candles, which is what `restore()` loads on every start;
+    a full-history EMA reads differently near a turn (SOL on 2026-11-23 was
+    rising over 60 candles and falling over the full history).
+    """
     out: list[tuple[datetime, bool]] = []
     closes = [c for _, c in c240]
+    window = period + 10
     for i in range(len(c240)):
-        e = ema(closes[: i + 1], period)
-        out.append((c240[i][0], len(e) >= 2 and e[-1] > e[-2]))
+        e = ema(closes[max(0, i + 1 - window): i + 1], period)
+        done = c240[i][0] + timedelta(minutes=tf_minutes)
+        out.append((done, len(e) >= 2 and e[-1] > e[-2]))
     return out
 
 
 def trend_up_at(trend: list[tuple[datetime, bool]], ts: datetime) -> bool:
-    """Latest 4h verdict from a candle that completed strictly before ts."""
+    """Trend verdict the live strategy holds when deciding on hourly candle `ts`.
+
+    The decision is taken when that candle completes, at ts + 1h. The live
+    strategy feeds the tick to the trend builder first, so a higher-timeframe
+    candle completing at the same moment counts.
+    """
+    decided_at = ts + timedelta(hours=1)
     verdict = False
-    for t, rising in trend:
-        if t >= ts:
+    for done, rising in trend:
+        if done > decided_at:
             break
         verdict = rising
     return verdict
@@ -194,18 +286,29 @@ def _entry_ok(p: Params, close: float, upper: float, width: float, prev_width: f
 
 def run(pair: str, c60: list[tuple[datetime, float]], c240: list[tuple[datetime, float]],
         p: Params, budget_usd: float, fixed_qty: float, variant: str,
-        trade_from: datetime | None = None) -> Result:
+        trade_from: datetime | None = None,
+        refused: set[datetime] | None = None,
+        hl: dict[datetime, tuple[float, float]] | None = None) -> Result:
     """Replay `c60` through the variant's rules.
 
     Candles before `trade_from` warm the indicators but produce no trades, so a
     warm-up lead cannot carry a phantom position into the measured window.
+
+    `refused` holds candle times whose entry signal production tried and the
+    exchange refused (a maker no-fill, an API error). The strategy rolls back on
+    a refusal, so the replay stays flat on that candle and may re-enter on the
+    next one, as live did.
     """
-    trend = trend_series(c240, p.trend_period) if p.trend_filter else []
+    trend = trend_series(c240, p.trend_period, p.trend_tf) if p.trend_filter else []
+    daily = daily_series(c60, p.daily_period, p.daily_gate) if p.daily_gate else []
+    if p.stop_mode == "atr" and hl is None:
+        raise ValueError("stop_mode='atr' needs candle highs and lows (hl)")
     closes = [c for _, c in c60]
     res = Result(variant=variant, pair=pair)
 
     in_pos = False
     entry: float | None = None
+    stop_price: float | None = None
     qty = 0.0
     peak: float = 0.0
     last_exit_ts: datetime | None = None
@@ -233,8 +336,7 @@ def run(pair: str, c60: list[tuple[datetime, float]], c240: list[tuple[datetime,
             res.hours_in_market += 1
             peak = max(peak, close)
             reason = ""
-            if p.stop_loss_pct > 0 and entry is not None and \
-                    close <= entry * (1 - p.stop_loss_pct / 100):
+            if stop_price is not None and close <= stop_price:
                 reason = "stop_loss"
             elif p.exit_mode == "trailing":
                 if close <= peak * (1 - p.trailing_pct / 100):
@@ -243,7 +345,7 @@ def run(pair: str, c60: list[tuple[datetime, float]], c240: list[tuple[datetime,
                 if close < mid:
                     gate_blocks = (
                         p.fee_gate and entry is not None
-                        and not _clears_fees(p, close, entry, qty)
+                        and not _clears_fees(p, ts, close, entry, qty)
                     )
                     if not gate_blocks:
                         reason = "mid_band"
@@ -263,7 +365,7 @@ def run(pair: str, c60: list[tuple[datetime, float]], c240: list[tuple[datetime,
                 equity += pnl - (close + (entry or 0.0)) * qty * p.fee_pct / 100
                 equity_peak = max(equity_peak, equity)
                 res.max_dd = max(res.max_dd, equity_peak - equity)
-                in_pos, entry, qty, peak = False, None, 0.0, 0.0
+                in_pos, entry, qty, peak, stop_price = False, None, 0.0, 0.0, None
                 last_exit_ts = ts
             continue
 
@@ -272,9 +374,18 @@ def run(pair: str, c60: list[tuple[datetime, float]], c240: list[tuple[datetime,
                 continue
         if p.trend_filter and not trend_up_at(trend, ts):
             continue
+        if p.daily_gate and not trend_up_at(daily, ts):
+            continue
         if _entry_ok(p, close, upper, width, prev_width, bw_pct, bw_hist[:-1]):
+            if refused and ts in refused:
+                continue
             qty = budget_usd / close if budget_usd else fixed_qty
             in_pos, entry, peak = True, close, close
+            stop_price = close * (1 - p.stop_loss_pct / 100) if p.stop_loss_pct > 0 else None
+            if p.stop_mode == "atr":
+                a = _true_range_atr(c60, hl or {}, i, p.atr_period)
+                if a is not None:
+                    stop_price = close - p.atr_mult * a
             res.fees += close * qty * p.fee_pct / 100
             res.trades.append(BtTrade(ts, "buy", close, qty, "breakout"))
 
@@ -308,14 +419,27 @@ VARIANTS: dict[str, Params] = {
     "maker+no-fee-gate": Params(fee_pct=MAKER_PCT, fee_gate=False),
     # The flat-dollar exit gate production ran until #25, for comparison.
     "legacy-flat-gate": Params(legacy_flat_gate_usd=FEE_GATE_USD),
+    # #52: the losses are the stop, the wins the mid-band exit. Stop and
+    # entry-regime variants, measured in the 2026 downtrend.
+    "stop-5%": Params(stop_loss_pct=5.0),
+    "stop-7%": Params(stop_loss_pct=7.0),
+    "atr-stop-6x": Params(stop_mode="atr", atr_mult=6.0),
+    "atr-stop-10x": Params(stop_mode="atr", atr_mult=10.0),
+    "daily-ema20-rising": Params(daily_gate="ema_rising"),
+    "daily-above-ema20": Params(daily_gate="above_ema"),
+    "daily-above-ema50": Params(daily_gate="above_ema", daily_period=50),
+    "daily-rising+trail-8%": Params(daily_gate="ema_rising", exit_mode="trailing",
+                                    trailing_pct=8.0),
+    "daily-rising+stop-5%": Params(daily_gate="ema_rising", stop_loss_pct=5.0),
+    "daily-rising+atr-6x": Params(daily_gate="ema_rising", stop_mode="atr", atr_mult=6.0),
 }
 
 
 # The rules every trade in the validation window was actually taken under:
 # today's defaults except the exit gate, which was the flat-dollar figure until
-# #25. When the percentage gate has its own trade history, move VALIDATE_FROM
-# past its deploy and validate against Params() again.
-TRADED_UNDER = Params(legacy_flat_gate_usd=FEE_GATE_USD)
+# the percentage gate landed (ff7240a, 2026-09-12 02:17 UTC).
+PCT_GATE_FROM = datetime.fromisoformat("2026-09-12T02:17:33+00:00")
+TRADED_UNDER = Params(legacy_flat_gate_usd=FEE_GATE_USD, flat_gate_until=PCT_GATE_FROM)
 
 # The live config only matches TRADED_UNDER from 2026-07-26, when
 # `stop_loss_pct = 10.0` shipped (a1451e3). Replaying today's rules over trades
@@ -326,6 +450,15 @@ VALIDATE_FROM = datetime.fromisoformat("2026-07-26T13:00:00+00:00")
 # candle history ahead of the comparison window so it is warm at VALIDATE_FROM.
 WARMUP = timedelta(days=30)
 
+# Longest a production maker entry rested before filling or cancelling.
+MAKER_WAIT_S = 300
+
+_RESTART_WINDOW = (
+    "live's trend EMA ran over the 60 candles restore() loads plus every 4h "
+    "candle since the last restart (~90 here); the replay uses 60. SOL's 4h trend "
+    "read rising over 80+ candles and falling over 60-70, so live entered one "
+    "candle earlier. A live defect: a restart can flip an entry (#53).")
+
 # Simulated trades with no live counterpart that are EXPECTED, because the live
 # bot failed to take them. Confirmations of known defects, not harness failures.
 EXPECTED_EXTRA = {
@@ -333,7 +466,29 @@ EXPECTED_EXTRA = {
         "the executor declined this buy for insufficient balance. The strategy "
         "still marked itself long, which is what made the later sell unbacked — "
         "the defect fixed by the order-rejection rollback.",
+    ("SOL/USD", "buy", "2026-09-03 15:00:00"):
+        _RESTART_WINDOW,
 }
+
+# Real trades the replay takes on a different candle, for a known reason.
+# Keyed by the first 16 characters of the real row's timestamp.
+EXPECTED_MISS = {
+    ("SOL/USD", "buy", "2026-09-03T15:00"): _RESTART_WINDOW,
+}
+
+
+def _refused_candles(rows: list[tuple[str, str]]) -> dict[str, set[datetime]]:
+    """Map each refused buy to the candle whose close produced its signal.
+
+    The decision is taken when candle T completes, at T+1h; the refusal is
+    stamped then, or up to the maker wait later. So the signal candle is the
+    refusal's hour minus one.
+    """
+    out: dict[str, set[datetime]] = {}
+    for pair, ts in rows:
+        t = datetime.fromisoformat(ts).replace(minute=0, second=0, microsecond=0)
+        out.setdefault(pair, set()).add(t - timedelta(hours=1))
+    return out
 
 
 def validate(db: str, _since: datetime | None) -> int:
@@ -349,8 +504,13 @@ def validate(db: str, _since: datetime | None) -> int:
             "SELECT pair, side, price, timestamp FROM trades "
             "WHERE mode='production' AND strategy='bollinger' ORDER BY timestamp"
         ).fetchall()
+        refusals = conn.execute(
+            "SELECT pair, timestamp FROM rejected_orders "
+            "WHERE mode='production' AND side='buy' ORDER BY timestamp"
+        ).fetchall()
     finally:
         conn.close()
+    refused = _refused_candles(refusals)
 
     print("Validating the as-traded replay against real production trades")
     print(f"Window: from {VALIDATE_FROM:%Y-%m-%d} (when the live config last changed)\n")
@@ -363,7 +523,7 @@ def validate(db: str, _since: datetime | None) -> int:
             continue
         budget, qty = PAIR_SIZING[pair]
         res = run(pair, c60, c240, TRADED_UNDER, budget, qty, "as-traded",
-                  trade_from=VALIDATE_FROM)
+                  trade_from=VALIDATE_FROM, refused=refused.get(pair, set()))
         # Compare only inside the window; the warm-up lead exists to make the
         # indicators valid, not to be checked against a different live config.
         sim = [
@@ -383,12 +543,17 @@ def validate(db: str, _since: datetime | None) -> int:
             for idx, (sts, sside, sprice) in enumerate(sim):
                 if idx in matched or sside != side:
                     continue
-                if 3595 <= (real_dt - sts).total_seconds() <= 3660:
+                # A maker entry fills up to `maker_wait_seconds` (300) after the
+                # decision, so its row lands later than a market order's.
+                if 3595 <= (real_dt - sts).total_seconds() <= 3660 + MAKER_WAIT_S:
                     hit = (idx, sprice)
                     break
             if hit is not None:
                 matched.add(hit[0])
                 print(f"    ok   {side:4} @ {price:>10,.2f}  sim @ {hit[1]:>10,.2f}  {ts}")
+            elif (why := EXPECTED_MISS.get((pair, side, ts[:16]))) is not None:
+                print(f"    n/a  {side:4} @ {price:>10,.2f}  {ts} (live only)")
+                print(f"         └─ {why}")
             else:
                 failures += 1
                 print(f"    MISS {side:4} @ {price:>10,.2f}  {ts}")
@@ -422,6 +587,8 @@ def main() -> int:
     args = ap.parse_args()
 
     since = datetime.fromisoformat(args.since) if args.since else None
+    if since is not None and since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)  # candles are stored in UTC
     if args.validate:
         return validate(args.db, since)
 
@@ -431,6 +598,7 @@ def main() -> int:
     for pair in pairs:
         c60 = load_candles(args.db, pair, 60)
         c240 = load_candles(args.db, pair, 240)
+        hl = load_high_low(args.db, pair, 60)
         if not c60:
             print(f"{pair}: no candle history\n")
             continue
@@ -450,13 +618,13 @@ def main() -> int:
                 f"({len(measured)} hourly candles measured, "
                 f"{len(c60) - len(measured)} used for warm-up)")
         print(f"\n=== {pair} ===  {span}")
-        head = (f"{'variant':<18}{'trips':>6}{'win%':>7}{'gross':>9}{'fees':>8}"
+        head = (f"{'variant':<24}{'trips':>6}{'win%':>7}{'gross':>9}{'fees':>8}"
                 f"{'NET':>9}{'maxDD':>8}{'expo%':>7}")
         print(head)
         print("-" * len(head))
         for name, p in VARIANTS.items():
             res = run(pair, c60, c240, replace(p), budget, qty, name,
-                      trade_from=trade_from)
+                      trade_from=trade_from, hl=hl)
             key = name
             if key not in totals:
                 totals[key] = Result(variant=name, pair="ALL")
@@ -468,23 +636,23 @@ def main() -> int:
             agg.net += res.net
             agg.max_dd += res.max_dd
             agg.buy_hold += res.buy_hold
-            print(f"{name:<18}{res.round_trips:>6}{res.win_rate:>7.0f}{res.gross:>9.2f}"
+            print(f"{name:<24}{res.round_trips:>6}{res.win_rate:>7.0f}{res.gross:>9.2f}"
                   f"{res.fees:>8.2f}{res.net:>9.2f}{res.max_dd:>8.2f}{res.exposure:>7.0f}")
         bh = run(pair, c60, c240, Params(), budget, qty, "bh",
                  trade_from=trade_from).buy_hold
-        print(f"{'buy & hold':<18}{'-':>6}{'-':>7}{'-':>9}{'-':>8}{bh:>9.2f}")
+        print(f"{'buy & hold':<24}{'-':>6}{'-':>7}{'-':>9}{'-':>8}{bh:>9.2f}")
 
     if len(pairs) > 1:
         print("\n=== ALL PAIRS COMBINED ===")
-        head = f"{'variant':<18}{'trips':>6}{'win%':>7}{'NET':>9}{'vs buy&hold':>13}"
+        head = f"{'variant':<24}{'trips':>6}{'win%':>7}{'NET':>9}{'vs buy&hold':>13}"
         print(head)
         print("-" * len(head))
         for name, agg in sorted(totals.items(), key=lambda kv: -kv[1].net):
-            print(f"{name:<18}{agg.round_trips:>6}{agg.win_rate:>7.0f}{agg.net:>9.2f}"
+            print(f"{name:<24}{agg.round_trips:>6}{agg.win_rate:>7.0f}{agg.net:>9.2f}"
                   f"{agg.net - agg.buy_hold:>13.2f}")
         any_agg = next(iter(totals.values()), None)
         if any_agg:
-            print(f"{'buy & hold':<18}{'-':>6}{'-':>7}{any_agg.buy_hold:>9.2f}")
+            print(f"{'buy & hold':<24}{'-':>6}{'-':>7}{any_agg.buy_hold:>9.2f}")
     return 0
 
 
