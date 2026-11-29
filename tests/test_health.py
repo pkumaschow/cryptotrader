@@ -215,3 +215,96 @@ async def test_stale_trading_degrades_health(test_config_path, monkeypatch):
     assert resp.status == 503
     assert data["status"] == "degraded"
     assert data["checks"]["trading"]["detail"].startswith("no candle")
+
+
+# --- who sees the details (#4) -------------------------------------------
+
+
+@pytest.fixture
+def stub_checks():
+    with (
+        patch("cryptotrader.health._check_database", return_value={"status": "ok"}),
+        patch("cryptotrader.health._check_trading", return_value={"status": "ok"}),
+        patch("cryptotrader.health._check_kraken", new_callable=AsyncMock,
+              return_value={"status": "ok"}),
+    ):
+        yield
+
+
+@pytest.fixture
+def health_token(monkeypatch):
+    """Configure a token, and make the caller look like it is on the LAN."""
+    from cryptotrader.config import get_secrets
+
+    monkeypatch.setenv("HEALTH_TOKEN", "s3cret")
+    get_secrets.cache_clear()
+    monkeypatch.setattr(health_module, "_is_local", lambda request: False)
+    yield "s3cret"
+    get_secrets.cache_clear()
+
+
+async def _get(headers=None):
+    app = await _make_app()
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/health", headers=headers or {})
+        return resp.status, await resp.json()
+
+
+async def test_localhost_sees_the_details(test_config_path, stub_checks, monkeypatch):
+    """The TUI and SSH sessions poll from the Pi itself and need the full body."""
+    monkeypatch.setenv("CRYPTOTRADER_CONFIG", test_config_path)
+    status, data = await _get()
+    assert status == 200
+    assert {"mode", "commit", "checks"} <= data.keys()
+
+
+async def test_lan_caller_without_a_token_sees_status_only(
+        test_config_path, stub_checks, health_token, monkeypatch):
+    monkeypatch.setenv("CRYPTOTRADER_CONFIG", test_config_path)
+    status, data = await _get()
+    assert status == 200
+    assert data == {"status": "ok"}
+
+
+async def test_lan_caller_with_the_token_sees_the_details(
+        test_config_path, stub_checks, health_token, monkeypatch):
+    monkeypatch.setenv("CRYPTOTRADER_CONFIG", test_config_path)
+    _, data = await _get({"Authorization": f"Bearer {health_token}"})
+    assert {"mode", "commit", "checks"} <= data.keys()
+
+
+async def test_wrong_token_sees_status_only(
+        test_config_path, stub_checks, health_token, monkeypatch):
+    monkeypatch.setenv("CRYPTOTRADER_CONFIG", test_config_path)
+    _, data = await _get({"Authorization": "Bearer wrong"})
+    assert data == {"status": "ok"}
+
+
+async def test_no_configured_token_never_unlocks(test_config_path, stub_checks, monkeypatch):
+    """An empty HEALTH_TOKEN must not match an empty or bare 'Bearer ' header."""
+    from cryptotrader.config import get_secrets
+
+    monkeypatch.setenv("CRYPTOTRADER_CONFIG", test_config_path)
+    monkeypatch.setenv("HEALTH_TOKEN", "")
+    get_secrets.cache_clear()
+    monkeypatch.setattr(health_module, "_is_local", lambda request: False)
+    try:
+        _, data = await _get({"Authorization": "Bearer "})
+    finally:
+        get_secrets.cache_clear()
+    assert data == {"status": "ok"}
+
+
+async def test_degraded_status_code_is_kept_for_untrusted_callers(
+        test_config_path, health_token, monkeypatch):
+    """Up/down monitoring must work without the token: the code still says 503."""
+    monkeypatch.setenv("CRYPTOTRADER_CONFIG", test_config_path)
+    with (
+        patch("cryptotrader.health._check_database", return_value={"status": "error"}),
+        patch("cryptotrader.health._check_trading", return_value={"status": "ok"}),
+        patch("cryptotrader.health._check_kraken", new_callable=AsyncMock,
+              return_value={"status": "ok"}),
+    ):
+        status, data = await _get()
+    assert status == 503
+    assert data == {"status": "degraded"}

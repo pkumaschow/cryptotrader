@@ -31,6 +31,9 @@ SSH_PORT="${CRYPTOTRADER_SSH_PORT:-22}"
 RETRIES="${CRYPTOTRADER_RETRIES:-3}"
 RETRY_DELAY="${CRYPTOTRADER_RETRY_DELAY:-10}"   # seconds between attempts
 HTTP_TIMEOUT="${CRYPTOTRADER_HTTP_TIMEOUT:-6}"
+# Unlocks the detailed /health body off the Pi (#4); must match HEALTH_TOKEN in
+# the bot's .env. Without it the monitor still tells up from down.
+HEALTH_TOKEN="${CRYPTOTRADER_HEALTH_TOKEN:-}"
 TCP_TIMEOUT=4
 
 STATE_DIR="$HOME/.local/share/ip-watcher"
@@ -47,10 +50,12 @@ pi_is_up() {
     timeout "$TCP_TIMEOUT" bash -c "cat < /dev/null > /dev/tcp/${HOST}/${SSH_PORT}" 2>/dev/null
 }
 
-# Classify a single probe. Echoes one of: ok|kraken|database|bot|pi
+# Classify a single probe. Echoes one of: ok|kraken|database|degraded|bot|pi
 probe_once() {
     local body http_code rc kraken_status db_status
-    body=$(curl -s --max-time "$HTTP_TIMEOUT" -w $'\n%{http_code}' "$HEALTH_URL" 2>/dev/null)
+    local auth=()
+    [[ -n "$HEALTH_TOKEN" ]] && auth=(-H "Authorization: Bearer ${HEALTH_TOKEN}")
+    body=$(curl -s --max-time "$HTTP_TIMEOUT" "${auth[@]}" -w $'\n%{http_code}' "$HEALTH_URL" 2>/dev/null)
     rc=$?
     http_code="${body##*$'\n'}"
     body="${body%$'\n'*}"
@@ -69,7 +74,12 @@ probe_once() {
         return
     fi
 
-    # Non-200 (typically 503 degraded) — inspect which check failed.
+    # Non-200 (typically 503 degraded) — inspect which check failed. Without a
+    # valid token the body carries no checks, so say degraded rather than guess.
+    if ! echo "$body" | jq -e 'has("checks")' > /dev/null 2>&1; then
+        echo "degraded"
+        return
+    fi
     kraken_status=$(echo "$body" | jq -r '.checks.kraken_api.status // "unknown"' 2>/dev/null)
     db_status=$(echo "$body" | jq -r '.checks.database.status // "unknown"' 2>/dev/null)
     if [[ "$kraken_status" != "ok" ]]; then
@@ -100,6 +110,7 @@ fail_message() {
     case "$1" in
         kraken)   echo "Kraken API connection failed. Check the bot." ;;
         database) echo "CryptoTrader database check is failing on the Pi." ;;
+        degraded) echo "CryptoTrader health is degraded. Set the health token for details." ;;
         bot)      echo "CryptoTrader bot is not responding on the Pi." ;;
         pi)       echo "Cannot reach the Pi to check CryptoTrader." ;;
         *)        echo "CryptoTrader health check failed." ;;
@@ -110,6 +121,7 @@ recover_message() {
     case "$1" in
         kraken)   echo "Kraken API connection restored." ;;
         database) echo "CryptoTrader database recovered." ;;
+        degraded) echo "CryptoTrader health is no longer degraded." ;;
         bot)      echo "CryptoTrader bot is responding again." ;;
         pi)       echo "Pi is reachable again; CryptoTrader healthy." ;;
         *)        echo "CryptoTrader is healthy again." ;;

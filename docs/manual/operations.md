@@ -144,8 +144,13 @@ buy, which is the honest answer rather than a fabricated zero.
 ## Health endpoint
 
 ```bash
-curl http://your-host:8080/health
+curl http://localhost:8080/health                                       # on the host
+curl -H "Authorization: Bearer $HEALTH_TOKEN" http://your-host:8080/health  # elsewhere
 ```
+
+Off the host, callers without `HEALTH_TOKEN` (set in the bot's `.env`) get the
+status code and `{"status": ...}` only: enough to tell up from down, nothing
+about mode, commit or positions.
 
 Reports database and Kraken connectivity. It does **not** report whether the
 bot is still trading sensibly — a bot that is connected and doing nothing wrong

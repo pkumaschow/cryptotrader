@@ -198,6 +198,9 @@ class KrakenSecrets(BaseSettings):
     """
     kraken_api_key: str = ""
     kraken_api_secret: SecretStr = SecretStr("")
+    #: Bearer token that unlocks the detailed `/health` body for callers off
+    #: the host (#4). Empty means only localhost sees the details.
+    health_token: SecretStr = SecretStr("")
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 

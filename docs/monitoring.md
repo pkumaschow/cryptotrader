@@ -6,10 +6,15 @@ audio + desktop notifications. This document describes both.
 ## Health endpoint (`/health`)
 
 `cryptotrader/health.py` runs a small aiohttp server inside the bot process, started from
-`main.py` on `0.0.0.0:${HEALTH_PORT}` (default `8080`). It is reachable on the LAN.
+`main.py` on `0.0.0.0:${HEALTH_PORT}` (default `8080`). It is reachable on the LAN, but
+only trusted callers get the detailed body below (#4): requests from the Pi itself, or
+requests carrying `Authorization: Bearer $HEALTH_TOKEN`, with `HEALTH_TOKEN` set in the
+bot's `.env`. Anyone else gets the same HTTP status with `{"status": "ok"}` or
+`{"status": "degraded"}` alone. With no token configured, only the Pi sees details.
 
 ```bash
-curl http://your-pi-host:8080/health
+curl http://localhost:8080/health                                          # on the Pi
+curl -H "Authorization: Bearer $HEALTH_TOKEN" http://your-pi-host:8080/health  # elsewhere
 ```
 
 Illustrative values, not taken from a live bot:
@@ -123,6 +128,10 @@ Environment variables (with defaults) read by the script:
 | `CRYPTOTRADER_RETRIES` | `3` | failed attempts before declaring a failure |
 | `CRYPTOTRADER_RETRY_DELAY` | `10` | seconds between attempts |
 | `CRYPTOTRADER_HTTP_TIMEOUT` | `6` | per-request timeout for `/health` |
+| `CRYPTOTRADER_HEALTH_TOKEN` | *(empty)* | the bot's `HEALTH_TOKEN`; without it a 503 is reported as `degraded`, not as which check failed |
+
+The unit reads these from `~/.env` (`EnvironmentFile=-%h/.env`); a `--user` unit
+inherits nothing from your shell.
 
 State and history live under `~/.local/share/ip-watcher/`:
 `kraken-status.txt` (last state) and `kraken-monitor.log` (timestamped transitions).

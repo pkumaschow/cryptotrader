@@ -67,6 +67,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `report.py --db snap.db` or `stats.py --db snap.db`; both now accept `--db`. See
   `docs/manual/operations.md`.
 
+### Security
+
+- **`/health` details only for trusted callers** (#4). The endpoint still listens on
+  the LAN, but off the host it returns the status code and `{"status": ...}` alone,
+  unless the request carries `Authorization: Bearer $HEALTH_TOKEN`. Requests from the
+  host itself (the TUI, the daily check) still get the full body. The desktop monitor
+  sends `CRYPTOTRADER_HEALTH_TOKEN` and reads it from `~/.env`. Without the token, it
+  reports a 503 as `degraded` rather than guessing which check failed.
+
 ## [1.3.0] - 2026-11-27
 
 P&L and the daily loss limit are now net of fees, the exit gate charges maker

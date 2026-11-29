@@ -3,5 +3,7 @@ Description=CryptoTrader bot health monitor (queries the Pi's /health, alerts on
 
 [Service]
 Type=oneshot
+# CRYPTOTRADER_HEALTH_TOKEN and friends; a --user unit inherits nothing from the shell.
+EnvironmentFile=-%h/.env
 ExecStart=%h/.local/bin/kraken-monitor.sh
 TimeoutStartSec=90

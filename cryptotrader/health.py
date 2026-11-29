@@ -4,10 +4,18 @@ Lightweight HTTP health-check server.
 GET /health — JSON with deploy time and commit, uptime, DB and Kraken status, and
 trading liveness (fresh candles per pair, open positions, last trade).
 Returns 200 if all checks pass, 503 if any check fails.
+
+The server listens on every interface so a monitor elsewhere on the LAN can
+poll it, but only trusted callers get the detailed body (#4): localhost, or a
+request carrying `Authorization: Bearer <HEALTH_TOKEN>`. Anyone else gets the
+same status code with `{"status": ...}` alone, enough to tell up from down
+without learning the mode, the deployed commit or the open positions.
 """
 from __future__ import annotations
 
 import asyncio
+import hmac
+import ipaddress
 import json
 import logging
 import sqlite3
@@ -138,6 +146,26 @@ async def _check_kraken() -> dict:
         return {"status": "error", "detail": str(exc)}
 
 
+def _is_local(request: web.Request) -> bool:
+    """Whether the request came from this host (the TUI, an SSH session)."""
+    try:
+        return ipaddress.ip_address(request.remote or "").is_loopback
+    except ValueError:
+        return False
+
+
+def _is_trusted(request: web.Request) -> bool:
+    """Localhost, or a caller presenting the configured bearer token."""
+    if _is_local(request):
+        return True
+    from cryptotrader.config import get_secrets
+    token = get_secrets().health_token.get_secret_value()
+    if not token:
+        return False
+    supplied = request.headers.get("Authorization", "")
+    return hmac.compare_digest(supplied.encode(), f"Bearer {token}".encode())
+
+
 async def _handle_health(request: web.Request) -> web.Response:
     global _cached_result, _cached_at
     from cryptotrader.config import get_settings
@@ -156,14 +184,15 @@ async def _handle_health(request: web.Request) -> web.Response:
         _cached_at = time.monotonic()
 
     all_ok = all(check["status"] == "ok" for check in _cached_result.values())
-    body = {
-        "status": "ok" if all_ok else "degraded",
-        "deployed_at": _BUILD["deployed_at"],
-        "commit": _BUILD["commit"],
-        "uptime_seconds": int(time.monotonic() - _start_time),
-        "mode": settings.mode.active,
-        "checks": _cached_result,
-    }
+    body: dict = {"status": "ok" if all_ok else "degraded"}
+    if _is_trusted(request):
+        body.update({
+            "deployed_at": _BUILD["deployed_at"],
+            "commit": _BUILD["commit"],
+            "uptime_seconds": int(time.monotonic() - _start_time),
+            "mode": settings.mode.active,
+            "checks": _cached_result,
+        })
     return web.Response(
         text=json.dumps(body, indent=2),
         content_type="application/json",
