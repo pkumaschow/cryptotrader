@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **README badges.** Build status for CI, Publish Docker, Docs and SLSA Provenance; the SLSA
+  Level 3 badge; Docker pulls and image size; project version and minimum Python from
+  `pyproject.toml`; license; Ruff, uv, Trivy and Docker Scout.
+- **GitHub mirror sync is a script.** `scripts/sync-github.sh` builds the squashed sync commit,
+  refuses when GitHub holds changes GitLab lacks, when a private path is tracked, or when Trivy
+  finds a secret in the delta, and confirms GitHub's tree after `--push`. Runbook in
+  `docs/github-mirror.md`.
 - **Production entries are market orders again; maker entries are staging-only** (#31).
   Production's first 10 maker entries filled 3. Four were cancelled on arrival: the limit
   sits at the last trade price, so post-only refuses an order that would cross the book.

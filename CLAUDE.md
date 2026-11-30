@@ -171,6 +171,10 @@ tests, Trivy and `deploy-staging` automatically → production is the manual `de
 bash deploy/deploy-local.sh --break-glass
 ```
 
+**GitHub mirror:** publish GitLab `main` with `scripts/sync-github.sh` (dry run by default,
+`--push` to publish). Never push `main` to the `github` remote: the mirror has its own squashed
+history. Runbook: `docs/github-mirror.md`.
+
 `deploy/playbook.yml` is for provisioning a fresh host, not for deploys. Systemd service at
 `deploy/cryptotrader.service`.
 The service runs headless; use `--tui` from a terminal to monitor it live.

@@ -1,5 +1,20 @@
 # CryptoTrader
 
+[![CI](https://github.com/pkumaschow/cryptotrader/actions/workflows/ci.yml/badge.svg)](https://github.com/pkumaschow/cryptotrader/actions/workflows/ci.yml)
+[![Publish Docker](https://github.com/pkumaschow/cryptotrader/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/pkumaschow/cryptotrader/actions/workflows/docker-publish.yml)
+[![Docs](https://github.com/pkumaschow/cryptotrader/actions/workflows/docs.yml/badge.svg)](https://pkumaschow.github.io/cryptotrader/)
+[![SLSA Provenance](https://github.com/pkumaschow/cryptotrader/actions/workflows/provenance.yml/badge.svg)](https://github.com/pkumaschow/cryptotrader/actions/workflows/provenance.yml)
+[![SLSA 3](https://slsa.dev/images/gh-badge-level3.svg)](https://slsa.dev)
+[![Docker Pulls](https://img.shields.io/docker/pulls/pkumaschow/cryptotrader)](https://hub.docker.com/r/pkumaschow/cryptotrader)
+[![Image Size](https://img.shields.io/docker/image-size/pkumaschow/cryptotrader/latest?label=size)](https://hub.docker.com/r/pkumaschow/cryptotrader/tags)
+[![Version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpkumaschow%2Fcryptotrader%2Fmain%2Fpyproject.toml&query=%24.project.version&prefix=v&label=version)](CHANGELOG.md)
+[![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fpkumaschow%2Fcryptotrader%2Fmain%2Fpyproject.toml)](pyproject.toml)
+[![License](https://img.shields.io/github/license/pkumaschow/cryptotrader)](LICENSE)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+[![Scanned with Trivy](https://img.shields.io/badge/scanned%20with-Trivy-1904DA)](https://trivy.dev)
+[![Scanned with Docker Scout](https://img.shields.io/badge/scanned%20with-Docker%20Scout-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/scout/)
+
 Python-based algorithmic trading bot for Kraken, with a live Textual TUI and SQLite trade log.
 
 📖 **[Documentation](https://pkumaschow.github.io/cryptotrader/)** — operator manual and API
