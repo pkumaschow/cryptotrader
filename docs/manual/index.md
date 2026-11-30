@@ -15,6 +15,8 @@ Textual TUI shows what it is doing.
   wrong value costs you.
 - **[Operations](operations.html)** — monitoring, the daily check, reconciling
   against the exchange, and reading the trade log.
+- **[The TUI](tui.html)** — the live dashboard: starting it safely next to the
+  service, every panel and key, and the 30-day chart, with screenshots.
 - **[API reference](api/cryptotrader.html)** — generated from the source.
 
 ## The two modes

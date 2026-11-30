@@ -12,6 +12,25 @@ from cryptotrader.db import database
 from cryptotrader.models import Side
 
 
+def weekly_counts(db_path: str, pairs: list[str], mode: str,
+                  now: datetime | None = None) -> list[tuple[str, int, int]]:
+    """Buys and sells per pair over the last 7 days in `mode`, then a TOTAL row.
+
+    Filtered by mode (#54): a database that has seen test-mode runs would
+    otherwise count paper trades as live activity.
+    """
+    since = (now or datetime.now(UTC)) - timedelta(days=7)
+    trades = database.query_trades(db_path, mode=mode, since=since, read_only=True)
+    counts: dict[str, dict[str, int]] = {pair: {"buy": 0, "sell": 0} for pair in pairs}
+    for trade in trades:
+        entry = counts.setdefault(trade.pair, {"buy": 0, "sell": 0})
+        entry["buy" if trade.side == Side.BUY else "sell"] += 1
+    rows = [(pair, v["buy"], v["sell"]) for pair, v in sorted(counts.items())]
+    rows.append(("TOTAL", sum(v["buy"] for v in counts.values()),
+                 sum(v["sell"] for v in counts.values())))
+    return rows
+
+
 class WeeklySummaryPanel(Widget):
     DEFAULT_CSS = """
     WeeklySummaryPanel {
@@ -38,28 +57,9 @@ class WeeklySummaryPanel(Widget):
         self.run_worker(self.refresh_summary(), exclusive=True)
 
     async def refresh_summary(self) -> None:
-        def _query() -> list[tuple[str, int, int]]:
-            settings = get_settings()
-            since = datetime.now(UTC) - timedelta(days=7)
-            trades = database.query_trades(
-                settings.database.path, since=since, read_only=True
-            )
-            counts: dict[str, dict[str, int]] = {
-                pair: {"buy": 0, "sell": 0} for pair in settings.currencies
-            }
-            for trade in trades:
-                entry = counts.setdefault(trade.pair, {"buy": 0, "sell": 0})
-                if trade.side == Side.BUY:
-                    entry["buy"] += 1
-                else:
-                    entry["sell"] += 1
-            rows = [(pair, v["buy"], v["sell"]) for pair, v in sorted(counts.items())]
-            total_buy = sum(v["buy"] for v in counts.values())
-            total_sell = sum(v["sell"] for v in counts.values())
-            rows.append(("TOTAL", total_buy, total_sell))
-            return rows
-
-        rows = await asyncio.to_thread(_query)
+        settings = get_settings()
+        rows = await asyncio.to_thread(weekly_counts, settings.database.path,
+                                       list(settings.currencies), settings.mode.active)
         table = self.query_one("#weekly-table", DataTable)
 
         for pair, buys, sells in rows:

@@ -49,6 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **TUI Past 7 Days counted paper and live trades together** (#54). It queried
+  the trade log without a mode, so on a database that had seen test-mode runs it
+  overstated live activity. It now counts only the active mode, like Open
+  Positions; the counting moved into `weekly_counts()` with tests.
+
 - **The backtest replays what the live strategy could see** (#52).
   `scripts/backtest.py --validate` had stopped matching production. The 4h
   trend filter read candles by start time, so a decision could see a candle

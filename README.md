@@ -155,7 +155,7 @@ The optional terminal UI provides a live view of the running bot:
 
 Runs in **full mode** (own trader + WS) when no service is active, or **monitor mode** (read-only WS + DB polling) when the service is already running — no configuration needed, detected automatically.
 
-See [docs/tui.md](docs/tui.md) for full layout, key bindings, and data flow.
+See [docs/manual/tui.md](docs/manual/tui.md) for every panel, key binding and launch mode, with screenshots.
 
 ## Deployment
 
