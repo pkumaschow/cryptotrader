@@ -3,14 +3,14 @@ repos:
     hooks:
       - id: ruff
         name: ruff lint
-        entry: ruff check cryptotrader/ tests/
+        entry: uv run --python 3.11 --extra dev ruff check cryptotrader/ tests/
         language: system
         pass_filenames: false
         always_run: true
 
       - id: pytest
         name: pytest
-        entry: pytest tests/ -x -q --tb=short
+        entry: uv run --python 3.11 --extra dev pytest tests/ -x -q --tb=short
         language: system
         pass_filenames: false
         always_run: true

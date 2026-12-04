@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the CryptoTrader strategy evaluation every Monday morning
+
+[Timer]
+# Monday 09:23, after the 08:47 daily check, off the hour.
+OnCalendar=Mon *-*-* 09:23:00
+# The workstation is not always on; catch up on next boot if a week was missed.
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

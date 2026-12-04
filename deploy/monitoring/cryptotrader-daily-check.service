@@ -9,7 +9,10 @@ Type=oneshot
 # falls back to the repo's placeholder host and cannot reach anything.
 EnvironmentFile=-%h/.config/cryptotrader/daily-check.env
 ExecStart=%h/.local/bin/cryptotrader-daily-check.sh
-TimeoutStartSec=300
+# The script polls up to CRYPTOTRADER_WAIT_SECS (default 180) for the trading
+# host before giving up, because Persistent=true fires catch-up runs at login
+# while wifi is still coming up. 300s left only 120s for the check itself.
+TimeoutStartSec=600
 # rc=1 means "checks failed", which is a successful RUN. Only rc=2 (could not
 # run) should mark the unit failed.
 SuccessExitStatus=0 1

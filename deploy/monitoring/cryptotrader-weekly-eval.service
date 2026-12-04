@@ -1,0 +1,12 @@
+[Unit]
+Description=CryptoTrader weekly strategy evaluation (backtest candidates against the live baseline)
+
+[Service]
+Type=oneshot
+# Shares the daily check's deployment settings (CRYPTOTRADER_SSH_HOST etc.) and
+# adds CRYPTOTRADER_EVAL_ISSUE, the tracking issue the weekly table is posted to.
+# A systemd --user unit inherits nothing from the login shell.
+EnvironmentFile=-%h/.config/cryptotrader/daily-check.env
+ExecStart=%h/.local/bin/cryptotrader-weekly-eval.sh
+# Up to four snapshot attempts a minute apart, then two backtest passes.
+TimeoutStartSec=900

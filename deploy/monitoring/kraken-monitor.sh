@@ -39,7 +39,7 @@ TCP_TIMEOUT=4
 STATE_DIR="$HOME/.local/share/ip-watcher"
 STATE_FILE="$STATE_DIR/kraken-status.txt"
 LOG_FILE="$STATE_DIR/kraken-monitor.log"
-PAI_VOICE_URL="http://localhost:8888/notify"
+PAI_VOICE_URL="${PAI_VOICE_URL:-http://localhost:31337/notify}"
 VOICE_ID="${CRYPTOTRADER_VOICE_ID:-}"
 
 mkdir -p "$STATE_DIR"

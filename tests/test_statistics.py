@@ -244,3 +244,38 @@ def test_open_position_quantity_rounds_down(tmp_path):
     qty = open_qty(db_path)
     assert qty <= 0.3
     assert qty == pytest.approx(0.3, abs=1e-8)
+
+
+def _trade(db_path: str, side: Side, price: float, at: datetime) -> None:
+    database.insert_trade(db_path, Trade(
+        pair="BTC/USD", side=side, price=price, quantity=1.0, mode="test",
+        strategy="bollinger", fee=0.0, timestamp=at,
+    ))
+
+
+def test_a_sell_in_the_window_realizes_against_a_buy_before_it(tmp_path):
+    # Bollinger holds for days: the stop-loss sell lands today, its buy days ago.
+    # Filtering trades by `since` dropped the buy and with it the loss, so the
+    # daily loss limit never saw a multi-day position's loss (CI 2026-12-04).
+    db_path = str(tmp_path / "window.db")
+    database.init_db(db_path)
+    now = datetime.now(UTC)
+    _trade(db_path, Side.BUY, 200.0, now - timedelta(days=3))
+    _trade(db_path, Side.SELL, 100.0, now)
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    result = statistics.compute(mode="test", since=today, db_path=db_path)
+    assert result.total_trades == 1
+    assert result.total_pnl == pytest.approx(-100.0)
+    assert (result.buys, result.sells) == (0, 1)
+    assert statistics.daily_pnl(mode="test", db_path=db_path) == pytest.approx(-100.0)
+
+
+def test_a_sell_before_the_window_is_not_counted(tmp_path):
+    db_path = str(tmp_path / "window_old.db")
+    database.init_db(db_path)
+    now = datetime.now(UTC)
+    _trade(db_path, Side.BUY, 200.0, now - timedelta(days=3))
+    _trade(db_path, Side.SELL, 100.0, now - timedelta(days=2))
+    result = statistics.compute(mode="test", since=now - timedelta(days=1), db_path=db_path)
+    assert (result.total_trades, result.total_pnl) == (0, 0.0)

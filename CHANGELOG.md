@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Weekly evaluation of candidate strategies** (#55, #56, #61). Additional
+  strategies are being evaluated **only by a weekly backtest job**: none runs
+  in production or in staging. `scripts/backtest_alt.py` replays a daily
+  Donchian breakout and a BTC/ETH/SOL momentum rotation on the same snapshot,
+  fees and result shape as `backtest.py`, beside the live baseline and the #52
+  daily-EMA20 gate. Every Monday `deploy/monitoring/cryptotrader-weekly-eval.sh`
+  snapshots production, requires `backtest.py --validate` to pass, runs
+  `backtest_alt.py --evaluate` over the full history and the last 90 days, and
+  posts the table to #61. A candidate earns a staging trial only if, in both
+  windows, it beats both comparators after fees on at least 5 round trips with
+  most of its own family agreeing. The voice alert fires only on a pass or a
+  broken run. First verdict: none (Donchian loses in the downtrend; rotation
+  flips sign between windows). Setup in `docs/monitoring.md`.
+
 - **Open Positions panel in the TUI** (#44). One row per held pair and
   strategy: quantity, average entry, time held, bid, unrealised P&L net of the
   entry fees and a taker exit fee, and the stop-loss price with the bid's
@@ -48,6 +62,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prices the limit at the bid.
 
 ### Fixed
+
+- **The daily loss limit ignored losses on positions opened before UTC midnight**
+  (#62). `statistics.compute(since=...)` filtered trades by time, so a sell in
+  the window lost the buy it closes. `daily_pnl()` counted no loss for a
+  position bought yesterday and stopped out today, which is nearly every
+  bollinger loss, so `max_daily_loss_usd` never tripped on them. Sells in the
+  window are now matched against full history; `scripts/report.py` windows are
+  corrected the same way. Surfaced by a CI run at 00:29 UTC, the one hour in
+  which the existing test's 1-hour-old buy fell on the previous day; the new
+  regression test does not depend on the clock.
+
+- **The daily check was dead for five days, and every alert was silent.** An
+  unpinned `uv run` picked Fedora's Python 3.15, which cannot start without
+  `libxcrypt-compat`, so each run from 2026-11-29 to 2026-12-03 exited 127
+  before checking anything. The monitoring scripts now pin `--python 3.11`, and
+  pre-commit runs ruff and pytest through `uv run` for the same reason. Alerts
+  from the daily check and `kraken-monitor.sh` went to the retired voice server
+  on port 8888; they default to Pulse on 31337 (`PAI_VOICE_URL` overrides). The
+  repo's daily-check wrapper and unit also catch up with the installed copies
+  (wait for the trading host before running; 600 s timeout).
 
 - **TUI Past 7 Days counted paper and live trades together** (#54). It queried
   the trade log without a mode, so on a database that had seen test-mode runs it

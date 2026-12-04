@@ -119,6 +119,11 @@ def recompute_recorded_pnl(db_path: str, apply: bool = True,
     return changed
 
 
+def _aware(ts: datetime) -> datetime:
+    """Timestamps are stored in UTC; older rows and CLI dates may lack the zone."""
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+
+
 def compute(pair: str | None = None, mode: str = "test",
             strategy: str | None = None,
             since: datetime | None = None,
@@ -133,14 +138,17 @@ def compute(pair: str | None = None, mode: str = "test",
     mode: Which trade set to measure — 'production' or 'test'.
     strategy: Restrict to one strategy, or None for all.
     pair: Restrict to one pair, or None for all.
-    since: Only count trades at or after this time.
+    since: Only count trades at or after this time. A sell in the window is
+        matched against buys from before it, so a position opened yesterday and
+        closed today realizes today: the daily loss limit depends on that.
     db_path: Database to read; defaults to the configured path.
     """
     path = db_path if db_path is not None else get_settings().database.path
-    trades = database.query_trades(
-        path, pair=pair, mode=mode,
-        strategy=strategy, since=since, until=until,
+    since = _aware(since) if since is not None else None
+    history = database.query_trades(
+        path, pair=pair, mode=mode, strategy=strategy, until=until,
     )
+    trades = [t for t in history if since is None or _aware(t.timestamp) >= since]
     if not trades:
         return StatsResult(total_trades=0, win_rate=0.0, total_pnl=0.0,
                            avg_gain=0.0, avg_loss=0.0, pair=pair, strategy=strategy)
@@ -148,7 +156,9 @@ def compute(pair: str | None = None, mode: str = "test",
     losses: list[float] = []
     buys = sum(1 for t in trades if t.side == Side.BUY)
     sells = len(trades) - buys
-    for _sell, pnl in realized(trades):
+    for sell, pnl in realized(history):
+        if since is not None and _aware(sell.timestamp) < since:
+            continue
         if pnl is not None:
             (gains if pnl >= 0 else losses).append(pnl)
     completed = len(gains) + len(losses)

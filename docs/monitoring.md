@@ -81,7 +81,7 @@ history and delete its line.
 
 `deploy/monitoring/kraken-monitor.sh` runs on the **desktop** (where the PAI voice server
 lives) via a systemd `--user` timer, every 5 minutes. On a failure or recovery it POSTs to
-the PAI voice server (`http://localhost:8888/notify`), which speaks the message and raises a
+the voice server (`PAI_VOICE_URL`, default `http://localhost:31337/notify`, Pulse), which speaks the message and raises a
 `notify-send` desktop banner.
 
 ### Why it queries `/health` (and not Kraken directly)
@@ -153,3 +153,34 @@ systemctl --user list-timers kraken-monitor.timer
 systemctl --user start kraken-monitor.service   # run once now
 tail ~/.local/share/ip-watcher/kraken-monitor.log
 ```
+
+## Weekly strategy evaluation (`cryptotrader-weekly-eval.sh`)
+
+Every Monday at 09:23 (catching up on next boot if missed) a systemd `--user` timer
+snapshots production, requires `scripts/backtest.py --validate` to PASS, then runs
+`scripts/backtest_alt.py --evaluate`. That measures every candidate strategy against the
+live baseline and the daily-EMA20 gate over the full history and the last 90 days.
+
+**Stage-1 bar.** A candidate earns a staging trial only if, in both windows, its NET after
+fees beats both comparators on at least 5 round trips, and most of its own family beats the
+baseline too. One lucky parameter setting in a family that otherwise loses is fitting.
+
+The table is posted every week to the tracking issue (`CRYPTOTRADER_EVAL_ISSUE`). A voice
+alert fires only when a candidate passes, or when the evaluation could not run or the
+harness stopped reproducing production. Latest report:
+`~/.local/share/cryptotrader/weekly-eval-latest.txt`.
+
+It shares `~/.config/cryptotrader/daily-check.env` with the daily check
+(`CRYPTOTRADER_SSH_HOST`, `CRYPTOTRADER_VOICE_ID`, plus `CRYPTOTRADER_EVAL_ISSUE`).
+
+```bash
+install -m 0755 deploy/monitoring/cryptotrader-weekly-eval.sh ~/.local/bin/
+install -m 0644 deploy/monitoring/cryptotrader-weekly-eval.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now cryptotrader-weekly-eval.timer
+systemctl --user start cryptotrader-weekly-eval.service   # run once now
+```
+
+The scheduled scripts pin `uv run --python 3.11`: an unpinned `uv run` picks the system
+Python, and Fedora's 3.15 without `libxcrypt-compat` cannot start (rc=127, which silently
+broke the daily check from 2026-11-29 to 2026-12-03).
